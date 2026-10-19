@@ -15,7 +15,7 @@ import { Harvest, UserProfile, HuntingLimit, HuntingDay, LakeSettings, canonical
 import { useAuth } from '../contexts/AuthContext';
 import { Plus, Target, Trash2, Search, Filter, X, Edit2, User, ChevronDown, ChevronRight, ShieldAlert, Users, Info, Calendar, Maximize } from 'lucide-react';
 import { cn, formatUserName } from '../lib/utils';
-import { format } from 'date-fns';
+import { format, parseISO, addDays, getDay } from 'date-fns';
 import { it } from 'date-fns/locale';
 import { useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
@@ -627,10 +627,10 @@ export function Harvests() {
       ? `${new Date().getFullYear()}-09-01` 
       : `${new Date().getFullYear() - 1}-09-01`);
     const seasonStart = settings?.seasonStart || defaultSeasonStart;
-    const map = new Map<string, { date: string; anatidi: number; altreSpecie: number; total: number }>();
+    const map = new Map<string, { date: string; anatidi: number; altreSpecie: number; total: number; huntersCount: number }>();
     
     // 1. Determine the actual start date for the chart
-    // It should be the first day that has either a harvest or an assignment
+    // It should be the first day that has either a harvest or an assignment, or the season start
     const activityDates = [
       ...filteredItems.map(i => i.date),
       ...huntingDays.map(d => d.date)
@@ -641,25 +641,34 @@ export function Harvests() {
 
     // 2. Identify all hunting days from the start date to today
     try {
-      const start = new Date(startDateStr);
-      const end = new Date(today);
-      const current = new Date(start);
+      const start = parseISO(startDateStr);
+      const end = parseISO(today);
+      let current = start;
       
       while (current <= end) {
         const dateStr = format(current, 'yyyy-MM-dd');
+        const dayOfWeek = getDay(current); // 0=Dom, 1=Lun, 2=Mar, 3=Mer, 4=Gio, 5=Ven, 6=Sab
         
-        // Check if this date has any assigned hunters (manual or recurring)
-        const assigned = getAssignedHuntersForDate(dateStr, huntingDays, users, settings);
-        
-        const isRelevantDay = (profile?.role === 'admin' || profile?.role === 'socio')
-          ? assigned.length > 0
-          : (userHuntingDateSet ? userHuntingDateSet.has(dateStr) : false);
+        // In base alla legge venatoria, Martedì (2) e Venerdì (5) sono giornate di silenzio venatorio
+        const isSilenceDay = dayOfWeek === 2 || dayOfWeek === 5;
+        const isHuntingDay = !isSilenceDay;
 
-        if (isRelevantDay) {
-          map.set(dateStr, { date: dateStr, anatidi: 0, altreSpecie: 0, total: 0 });
+        // Recupera i cacciatori assegnati per informazione
+        const assigned = getAssignedHuntersForDate(dateStr, huntingDays, users, settings);
+
+        // Include tutti i giorni di caccia autorizzati (anche se senza cacciatori presenti),
+        // oppure giorni speciali con cacciatori assegnati
+        if (isHuntingDay || assigned.length > 0) {
+          map.set(dateStr, { 
+            date: dateStr, 
+            anatidi: 0, 
+            altreSpecie: 0, 
+            total: 0,
+            huntersCount: assigned.length 
+          });
         }
         
-        current.setDate(current.getDate() + 1);
+        current = addDays(current, 1);
       }
     } catch (e) {
       console.error("Error generating hunting days range:", e);
@@ -670,7 +679,14 @@ export function Harvests() {
     filteredItems.forEach(item => {
       if (item.date <= today && item.date >= startDateStr) {
         if (!map.has(item.date)) {
-          map.set(item.date, { date: item.date, anatidi: 0, altreSpecie: 0, total: 0 });
+          const assigned = getAssignedHuntersForDate(item.date, huntingDays, users, settings);
+          map.set(item.date, { 
+            date: item.date, 
+            anatidi: 0, 
+            altreSpecie: 0, 
+            total: 0,
+            huntersCount: assigned.length 
+          });
         }
         const entry = map.get(item.date)!;
         if (isAnatide(item.species)) {
@@ -688,7 +704,7 @@ export function Harvests() {
         ...item,
         formattedDate: formatWithWeekday(item.date)
       }));
-  }, [filteredItems, huntingDays, users, settings, today, profile, userHuntingDateSet]);
+  }, [filteredItems, huntingDays, users, settings, today]);
 
   const canManage = (item: Harvest) => {
     if (!profile) return false;
@@ -1611,7 +1627,16 @@ export function Harvests() {
                             boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05)',
                             fontSize: '13px' 
                           }}
-                          formatter={(value: any) => [`${value} esemplari`, dailyTrendView === 'anatidi' ? '🦆 Anatidi' : '🎯 Altre Specie']}
+                          formatter={(value: any, _name: any, item: any) => {
+                            const hunters = item?.payload?.huntersCount ?? 0;
+                            const note = value === 0 
+                              ? (hunters === 0 ? ' (Nessun cacciatore)' : ` (${hunters} presenz${hunters === 1 ? 'a' : 'e'})`)
+                              : '';
+                            return [
+                              `${value} esemplari${note}`, 
+                              dailyTrendView === 'anatidi' ? '🦆 Anatidi' : '🎯 Altre Specie'
+                            ];
+                          }}
                           labelFormatter={(label) => `Data: ${label}`}
                         />
                         {dailyTrendView === 'anatidi' ? (
