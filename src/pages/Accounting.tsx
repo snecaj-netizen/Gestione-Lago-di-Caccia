@@ -620,35 +620,13 @@ export function Accounting() {
               const isSilence = idx === 2 || idx === 5;
               const isSocioDay = idx === 3 || idx === 6;
 
-              // Hunters assigned by recurring weekday
+              // Hunters assigned by recurring weekday strictly in their profile
               const recurringHunters = users.filter(u => u.isActive && (u.role === 'quotista' || (u.seasonalQuota && u.seasonalQuota > 0)) && (u.assignedDaysOfWeek || []).includes(idx));
 
-              // Additional hunters with quota recorded in huntingDays on this day of the week
-              const manualHuntingDayHunters = huntingDays.filter(hd => {
-                if (hd.excluded) return false;
-                try {
-                  const d = parseISO(hd.date);
-                  return getDay(d) === idx && (hd.overrideQuota || 0) > 0;
-                } catch {
-                  return false;
-                }
-              });
-
-              // Combine all hunters for this weekday
+              // Combine all hunters for this weekday: strictly based on profile indications
               const huntersList: { uid: string; name: string; quota: number; isSocioAdmitted?: boolean }[] = [];
               recurringHunters.forEach(u => {
-                huntersList.push({ uid: u.uid, name: u.displayName, quota: u.seasonalQuota || 0 });
-              });
-
-              manualHuntingDayHunters.forEach(hd => {
-                if (!huntersList.some(h => h.uid === hd.assignedToUid)) {
-                  huntersList.push({
-                    uid: hd.assignedToUid,
-                    name: hd.assignedToName,
-                    quota: hd.overrideQuota || 0,
-                    isSocioAdmitted: isSocioDay
-                  });
-                }
+                huntersList.push({ uid: u.uid, name: u.displayName, quota: u.seasonalQuota || 0, isSocioAdmitted: isSocioDay });
               });
 
               const dayTotalQuota = huntersList.reduce((acc, h) => acc + h.quota, 0);
@@ -709,7 +687,7 @@ export function Accounting() {
 
           <div className="mt-4 p-3 bg-amber-50/70 border border-amber-200/60 rounded-lg flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-amber-900">
             <span>
-              ℹ️ <strong>Nota contabile:</strong> La quota giornaliera è calcolata come somma delle quote dei singoli cacciatori presenti. La suddivisione fissa per giorno / n. cacciatori è stata rimossa. Per impostare o modificare la quota di un cacciatore, usa il pulsante nella tabella sottostante o vai al suo profilo.
+              ℹ️ <strong>Nota contabile:</strong> La quota di ogni giornata e il totale delle quote sono impostati <strong>esclusivamente</strong> dalle indicazioni nei profili dei cacciatori (turni di caccia e quota stagionale). Eventuali cacciatori inseriti nel calendario in date diverse dal loro turno cacciano come ospiti/fuori turno e non modificano il totale delle quote della giornata.
             </span>
           </div>
         </section>

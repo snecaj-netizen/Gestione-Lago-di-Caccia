@@ -548,9 +548,9 @@ export function HuntingCalendar() {
 
   const [assignQuotaInput, setAssignQuotaInput] = useState<Record<string, number>>({});
 
-  const dayAssignments = (date: Date): (HuntingDay & { isRecurring?: boolean })[] => {
+  const dayAssignments = (date: Date): (HuntingDay & { isRecurring?: boolean; isFuoriTurno?: boolean })[] => {
     if (!isInSeason(date)) return [];
-    const list: (HuntingDay & { isRecurring?: boolean })[] = [];
+    const list: (HuntingDay & { isRecurring?: boolean; isFuoriTurno?: boolean })[] = [];
     const dateStr = format(date, 'yyyy-MM-dd');
     const dayOfWeek = getDay(date);
     const dateHuntingDays = huntingDays.filter(d => d.date === dateStr);
@@ -559,14 +559,14 @@ export function HuntingCalendar() {
     const manuals = dateHuntingDays.filter(d => !d.excluded);
     manuals.forEach(m => {
       const userObj = availableUsers.find(u => u.uid === m.assignedToUid);
-      const isRecurring = userObj && (userObj.assignedDaysOfWeek || []).includes(dayOfWeek);
-      const effectiveQuota = typeof m.overrideQuota === 'number' && m.overrideQuota > 0 
-        ? m.overrideQuota 
-        : (userObj?.seasonalQuota || 0);
+      const isProfileDay = Boolean(userObj && (userObj.assignedDaysOfWeek || []).includes(dayOfWeek));
+      // Quota applies only if the hunter has this day in their profile. Otherwise, quota is 0 (fuori turno).
+      const effectiveQuota = isProfileDay ? (userObj?.seasonalQuota || 0) : 0;
       list.push({
         ...m,
         overrideQuota: effectiveQuota,
-        isRecurring: Boolean(isRecurring)
+        isRecurring: isProfileDay,
+        isFuoriTurno: !isProfileDay
       });
     });
 
@@ -585,6 +585,7 @@ export function HuntingCalendar() {
           assignedToName: u.displayName,
           type: u.role === "quotista" ? "quotista" : "socio",
           isRecurring: true,
+          isFuoriTurno: false,
           overrideQuota: u.seasonalQuota || 0
         });
       }
@@ -593,14 +594,10 @@ export function HuntingCalendar() {
   };
 
   const getDayTotalQuota = (date: Date) => {
-    const assignments = dayAssignments(date);
-    return assignments.reduce((acc, a) => {
-      const userObj = availableUsers.find(u => u.uid === a.assignedToUid);
-      const q = typeof a.overrideQuota === 'number' && a.overrideQuota > 0 
-        ? a.overrideQuota 
-        : (userObj?.seasonalQuota || 0);
-      return acc + q;
-    }, 0);
+    const dayOfWeek = getDay(date);
+    // Quota is set EXCLUSIVELY by the profile indications of hunters assigned to this day of week
+    const recurringUsers = availableUsers.filter(u => u.isActive && (u.role === 'quotista' || (u.seasonalQuota && u.seasonalQuota > 0)) && (u.assignedDaysOfWeek || []).includes(dayOfWeek));
+    return recurringUsers.reduce((acc, u) => acc + (u.seasonalQuota || 0), 0);
   };
 
   const handleRemoveHunter = async (uid: string, name: string, type: string, isRecurring: boolean) => {
@@ -629,11 +626,14 @@ export function HuntingCalendar() {
   const handleAddHunter = async (user: UserProfile, customQuota?: number) => {
     if (!selectedDay) return;
     const dateStr = format(selectedDay, 'yyyy-MM-dd');
+    const dayOfWeek = getDay(selectedDay);
+    const isProfileDay = (user.assignedDaysOfWeek || []).includes(dayOfWeek);
     const recordId = `${dateStr}_${user.uid}`;
 
-    const quotaToSet = typeof customQuota === 'number' && customQuota > 0
+    // If added on a day outside profile, quota is 0 so the day's quota is never altered
+    const quotaToSet = typeof customQuota === 'number'
       ? customQuota
-      : (typeof assignQuotaInput[user.uid] === 'number' ? assignQuotaInput[user.uid] : (user.seasonalQuota || 0));
+      : (isProfileDay ? (user.seasonalQuota || 0) : 0);
 
     const existingRecord = huntingDays.find(d => d.date === dateStr && d.assignedToUid === user.uid);
     if (existingRecord && existingRecord.excluded) {
@@ -1262,7 +1262,7 @@ export function HuntingCalendar() {
                         <div className="p-3 bg-gradient-to-r from-emerald-50 to-off-white border border-emerald-100 rounded-lg flex items-center justify-between shadow-xs">
                           <div>
                             <span className="text-[8px] font-black text-slate-400 uppercase tracking-widest block">Quota Giornaliera</span>
-                            <p className="text-[10px] text-slate-500 font-medium">Somma quote cacciatori presenti</p>
+                            <p className="text-[10px] text-slate-500 font-medium">Quote profili dei cacciatori di turno</p>
                           </div>
                           <div className="text-right">
                             <p className="text-base font-black text-lake-green leading-none">
@@ -1280,9 +1280,9 @@ export function HuntingCalendar() {
                       <div className="grid grid-cols-1 gap-2">
                         {dayAssignments(selectedDay).map(a => {
                           const hunterObj = availableUsers.find(u => u.uid === a.assignedToUid);
-                          const hunterQuota = typeof a.overrideQuota === 'number' && a.overrideQuota > 0
-                            ? a.overrideQuota
-                            : (hunterObj?.seasonalQuota || 0);
+                          const dayOfWeek = getDay(selectedDay);
+                          const isProfileDay = hunterObj && (hunterObj.assignedDaysOfWeek || []).includes(dayOfWeek);
+                          const hunterQuota = isProfileDay ? (hunterObj?.seasonalQuota || 0) : 0;
 
                           return (
                             <div key={a.id} className="flex items-center justify-between p-3 bg-slate-50 border border-slate-100 rounded-lg group">
@@ -1296,21 +1296,34 @@ export function HuntingCalendar() {
                                     {formatUserName(a.assignedToName)}
                                   </span>
                                   <div className="flex items-center gap-1.5 mt-0.5">
-                                    <span className="text-[8px] text-slate-400 font-bold uppercase">
-                                      {a.isRecurring ? 'Fisso' : 'Manuale'}
+                                    <span className={cn(
+                                      "text-[8px] font-bold uppercase",
+                                      !isProfileDay ? "text-amber-700 font-black" : "text-slate-400"
+                                    )}>
+                                      {a.isRecurring ? 'Fisso' : (isProfileDay ? 'Manuale' : 'Fuori Turno')}
                                     </span>
-                                    {isPrivilegedCalendar && hunterQuota > 0 && (
-                                      <span className="text-[8px] font-black text-lake-green bg-emerald-50 px-1.5 py-0.2 rounded border border-emerald-100">
-                                        Quota: €{hunterQuota.toLocaleString()}
-                                      </span>
+                                    {isPrivilegedCalendar && (
+                                      isProfileDay ? (
+                                        hunterQuota > 0 && (
+                                          <span className="text-[8px] font-black text-lake-green bg-emerald-50 px-1.5 py-0.2 rounded border border-emerald-100">
+                                            Quota: €{hunterQuota.toLocaleString()}
+                                          </span>
+                                        )
+                                      ) : (
+                                        <span className="text-[8px] font-black text-amber-700 bg-amber-50 px-1.5 py-0.2 rounded border border-amber-200">
+                                          Fuori Turno
+                                        </span>
+                                      )
                                     )}
                                   </div>
                                 </div>
                               </div>
                               <div className="flex items-center gap-2">
-                                {a.isRecurring && (
+                                {a.isRecurring ? (
                                   <span className="text-[8px] font-black text-accent-gold uppercase tracking-widest mr-1">FISSO</span>
-                                )}
+                                ) : !isProfileDay ? (
+                                  <span className="text-[7px] font-black text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded uppercase tracking-tighter mr-1">OSPITE</span>
+                                ) : null}
                                 {(profile?.role === 'admin' || profile?.role === 'socio') && (
                                   <button 
                                     onClick={() => onUnassign(a)}
@@ -1373,6 +1386,9 @@ export function HuntingCalendar() {
                    {isPrivilegedCalendar && (
                      <p className="text-[10px] text-slate-600 font-bold mt-0.5">
                        Quota Totale Giornata: <strong className="text-lake-green font-black text-xs">€{getDayTotalQuota(selectedDay).toLocaleString()}</strong>
+                       <span className="text-[9px] text-slate-400 font-normal ml-1">
+                         (da profili cacciatori di turno)
+                       </span>
                        {(getDay(selectedDay) === 3 || getDay(selectedDay) === 6) && (
                          <span className="ml-1 text-[8px] font-black uppercase text-blue-600 bg-blue-50 px-1 py-0.5 rounded border border-blue-100">
                            Giornata Soci
@@ -1399,9 +1415,9 @@ export function HuntingCalendar() {
                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                    {dayAssignments(selectedDay).map(a => {
                       const hunterObj = availableUsers.find(u => u.uid === a.assignedToUid);
-                      const hunterQuota = typeof a.overrideQuota === 'number' && a.overrideQuota > 0
-                        ? a.overrideQuota
-                        : (hunterObj?.seasonalQuota || 0);
+                      const dayOfWeek = getDay(selectedDay);
+                      const isProfileDay = hunterObj && (hunterObj.assignedDaysOfWeek || []).includes(dayOfWeek);
+                      const hunterQuota = isProfileDay ? (hunterObj?.seasonalQuota || 0) : 0;
 
                       return (
                        <div key={a.id} className="p-3 bg-off-white rounded-lg border border-slate-100 flex flex-col gap-2 group">
@@ -1414,9 +1430,11 @@ export function HuntingCalendar() {
                              <span className="text-sm font-bold text-slate-800">{formatUserName(a.assignedToName)}</span>
                            </div>
                            <div className="flex items-center gap-2">
-                             {a.isRecurring && (
+                             {a.isRecurring ? (
                                <span className="text-[7px] font-black text-accent-gold uppercase tracking-tighter mr-1">FISSO</span>
-                             )}
+                             ) : !isProfileDay ? (
+                               <span className="text-[7px] font-black text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded uppercase tracking-tighter mr-1">FUORI TURNO</span>
+                             ) : null}
                              {(profile?.role === 'admin' || profile?.role === 'socio') && (
                                <button 
                                  onClick={() => onUnassign(a)}
@@ -1436,17 +1454,25 @@ export function HuntingCalendar() {
                          {/* Quota details and incassa quick link (only for soci/admin) */}
                          {isPrivilegedCalendar && (
                            <div className="flex items-center justify-between pt-1.5 border-t border-slate-200/60 text-[10px]">
-                             <span className="font-bold text-slate-600">
-                               Quota: <strong className="text-lake-green font-black">€{hunterQuota.toLocaleString()}</strong>
-                             </span>
-                             {hunterQuota > 0 && (
-                               <Link
-                                 to={`/accounting?modal=add&type=entrata&payerUid=${a.assignedToUid}&payerName=${encodeURIComponent(a.assignedToName)}&amount=${hunterQuota}&huntingDayId=${format(selectedDay, 'yyyy-MM-dd')}`}
-                                 className="text-[9px] font-black text-lake-green hover:underline flex items-center gap-0.5 uppercase tracking-tight"
-                                 title="Registra incasso quota in contabilità"
-                               >
-                                 INCASSA <ArrowRight size={9} />
-                               </Link>
+                             {isProfileDay ? (
+                               <>
+                                 <span className="font-bold text-slate-600">
+                                   Quota: <strong className="text-lake-green font-black">€{hunterQuota.toLocaleString()}</strong>
+                                 </span>
+                                 {hunterQuota > 0 && (
+                                   <Link
+                                     to={`/accounting?modal=add&type=entrata&payerUid=${a.assignedToUid}&payerName=${encodeURIComponent(a.assignedToName)}&amount=${hunterQuota}&huntingDayId=${format(selectedDay, 'yyyy-MM-dd')}`}
+                                     className="text-[9px] font-black text-lake-green hover:underline flex items-center gap-0.5 uppercase tracking-tight"
+                                     title="Registra incasso quota in contabilità"
+                                   >
+                                     INCASSA <ArrowRight size={9} />
+                                   </Link>
+                                 )}
+                               </>
+                             ) : (
+                               <span className="text-[9px] font-bold text-amber-700 italic">
+                                 Ospite fuori turno (quota conteggiata nei suoi giorni di profilo)
+                               </span>
                              )}
                            </div>
                          )}
@@ -1519,10 +1545,7 @@ export function HuntingCalendar() {
                       .filter(u => u.isActive)
                       .filter(u => !dayAssignments(selectedDay).some(a => a.assignedToUid === u.uid))
                       .map(user => {
-                        const defaultQuota = user.seasonalQuota || 0;
-                        const currentInputQuota = assignQuotaInput[user.uid] !== undefined 
-                          ? assignQuotaInput[user.uid] 
-                          : defaultQuota;
+                        const isProfileDay = Boolean(selectedDay && (user.assignedDaysOfWeek || []).includes(getDay(selectedDay)));
 
                         return (
                           <div
@@ -1537,20 +1560,30 @@ export function HuntingCalendar() {
                                 {user.displayName[0]}
                               </div>
                               <div>
-                                <p className="font-bold text-slate-800 text-xs">{formatUserName(user.displayName)}</p>
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <p className="font-bold text-slate-800 text-xs">{formatUserName(user.displayName)}</p>
+                                  {!isProfileDay && (
+                                    <span className="text-[8px] bg-amber-50 text-amber-700 border border-amber-200 px-1.5 py-0.2 rounded font-black uppercase tracking-tight">
+                                      Fuori Turno
+                                    </span>
+                                  )}
+                                </div>
                                 <p className="text-[9px] text-slate-400 uppercase font-bold tracking-widest leading-tight">
-                                  {user.role} {isPrivilegedCalendar && user.seasonalQuota ? `• Quota: €${user.seasonalQuota.toLocaleString()}` : ''}
+                                  {user.role} {isPrivilegedCalendar && (
+                                    isProfileDay && user.seasonalQuota 
+                                      ? `• Quota: €${user.seasonalQuota.toLocaleString()}` 
+                                      : `• Fuori turno (totale quote invariato)`
+                                  )}
                                 </p>
                               </div>
                             </div>
 
                             <div className="flex items-center gap-1.5 self-end sm:self-center shrink-0">
-
                               <button
                                 type="button"
                                 onClick={() => onAssign(user.uid)}
                                 className="bg-lake-green hover:bg-lake-green/90 text-white text-[10px] font-black uppercase px-2.5 py-1.5 rounded transition-all flex items-center gap-1 cursor-pointer shadow-2xs"
-                                title="Assegna a questa giornata"
+                                title={isProfileDay ? "Assegna a questa giornata" : "Inserisci come fuori turno (non altera il totale quote)"}
                               >
                                 <Plus size={12} /> Assegna
                               </button>
