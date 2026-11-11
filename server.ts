@@ -375,6 +375,23 @@ async function startServer() {
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
 
+  // Proactively clear oversized or database cookies sent by clients to permanently cure HTTP 431
+  app.use((req, res, next) => {
+    const rawCookie = req.headers.cookie;
+    if (rawCookie) {
+      const cookies = rawCookie.split(';');
+      for (const c of cookies) {
+        const [rawName] = c.split('=');
+        const name = (rawName || '').trim();
+        if (name.startsWith('lake_db_') || name.startsWith('lake_app_') || c.length > 200) {
+          res.clearCookie(name, { path: '/' });
+          res.append('Set-Cookie', `${name}=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; SameSite=Lax`);
+        }
+      }
+    }
+    next();
+  });
+
   app.use(express.json());
 
   // Auto-restore PDF from Firestore if it is missing on disk

@@ -2,6 +2,26 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <script>
+      // Immediate cookie sanitization to prevent HTTP 431 Request Header Fields Too Large
+      (function() {
+        try {
+          if (typeof document !== 'undefined' && document.cookie) {
+            var raw = document.cookie.split(';');
+            for (var i = 0; i < raw.length; i++) {
+              var item = raw[i].trim();
+              var eq = item.indexOf('=');
+              var name = eq > -1 ? item.substring(0, eq) : item;
+              if (name.indexOf('lake_db_') === 0 || name.indexOf('lake_app_') === 0 || item.length > 250) {
+                document.cookie = name + '=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; SameSite=Lax';
+                document.cookie = name + '=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/;';
+                document.cookie = name + '=; expires=Thu, 01 Jan 1970 00:00:00 GMT;';
+              }
+            }
+          }
+        } catch(e) {}
+      })();
+    </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#0a2e2a" />
     <meta name="mobile-web-app-capable" content="yes" />

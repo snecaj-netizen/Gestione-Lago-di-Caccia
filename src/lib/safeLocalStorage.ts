@@ -15,6 +15,10 @@ function getCookie(name: string): string | null {
 function setCookie(name: string, value: string, days = 365) {
   try {
     if (typeof document === 'undefined') return;
+    // Security and HTTP 431 safety: never set cookies over 250 characters, and never set db cache
+    if (value.length > 250 || name.startsWith('lake_db_') || name.startsWith('lake_app_')) {
+      return;
+    }
     const expires = new Date(Date.now() + days * 864e5).toUTCString();
     document.cookie = `${name}=${encodeURIComponent(value)}; expires=${expires}; path=/; SameSite=Lax`;
   } catch (e) {}
@@ -24,7 +28,30 @@ function removeCookie(name: string) {
   try {
     if (typeof document === 'undefined') return;
     document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; SameSite=Lax`;
+    document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/;`;
+    document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT;`;
   } catch (e) {}
+}
+
+// Immediately purge any oversized or database cookies that cause HTTP 431 Request Header Fields Too Large
+export function purgeOversizedCookies() {
+  try {
+    if (typeof document === 'undefined' || !document.cookie) return;
+    const cookies = document.cookie.split(';');
+    for (const c of cookies) {
+      const trimmed = c.trim();
+      const eqPos = trimmed.indexOf('=');
+      const name = eqPos > -1 ? trimmed.substring(0, eqPos) : trimmed;
+      if (name.startsWith('lake_db_') || name.startsWith('lake_app_') || trimmed.length > 250) {
+        removeCookie(name);
+      }
+    }
+  } catch (e) {}
+}
+
+// Run cleanup immediately
+if (typeof window !== 'undefined') {
+  purgeOversizedCookies();
 }
 
 class SafeLocalStorage {
@@ -53,10 +80,12 @@ class SafeLocalStorage {
       } catch (e) {}
     }
 
-    // Cookie fallback for critical keys
-    const cookieVal = getCookie(key);
-    if (cookieVal !== null) {
-      return cookieVal;
+    // Cookie fallback ONLY for tiny auth preference keys, never for DB or JSON objects
+    if (key === 'lake_remember_me' || key === 'lake_username') {
+      const cookieVal = getCookie(key);
+      if (cookieVal !== null) {
+        return cookieVal;
+      }
     }
 
     return this.inMemoryStorage.hasOwnProperty(key) ? this.inMemoryStorage[key] : null;
@@ -71,8 +100,8 @@ class SafeLocalStorage {
       } catch (e) {}
     }
 
-    // Always mirror to cookie for critical app session keys
-    if (key.startsWith('lake_')) {
+    // Mirror to cookie ONLY for tiny simple login preferences to avoid HTTP 431 header overflow
+    if ((key === 'lake_remember_me' || key === 'lake_username') && strVal.length < 100) {
       setCookie(key, strVal);
     }
 
@@ -87,7 +116,7 @@ class SafeLocalStorage {
       } catch (e) {}
     }
 
-    if (key.startsWith('lake_')) {
+    if (key === 'lake_remember_me' || key === 'lake_username' || key.startsWith('lake_db_') || key.startsWith('lake_app_')) {
       removeCookie(key);
     }
 
