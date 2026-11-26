@@ -15,7 +15,7 @@ import { Harvest, UserProfile, HuntingLimit, HuntingDay, LakeSettings, canonical
 import { useAuth } from '../contexts/AuthContext';
 import { Plus, Target, Trash2, Search, Filter, X, Edit2, User, ChevronDown, ChevronRight, ShieldAlert, Users, Info, Calendar, Maximize, Trophy } from 'lucide-react';
 import { cn, formatUserName } from '../lib/utils';
-import { format, parseISO, addDays, getDay, startOfMonth, endOfMonth } from 'date-fns';
+import { format, parseISO, addDays, getDay } from 'date-fns';
 import { it } from 'date-fns/locale';
 import { useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
@@ -624,8 +624,8 @@ export function Harvests() {
         altreSpecie: m.altreSpecie,
         total: m.total,
         value: pickValue(m),
-        huntersCount: 0,
-        daysCount: m.daysSet.size
+        daysCount: m.daysSet.size,
+        order: 0
       }));
 
       return dailySortMode === 'top'
@@ -633,99 +633,68 @@ export function Harvests() {
         : list.sort((a, b) => a.date.localeCompare(b.date));
     }
 
-    // Single month daily breakdown when in Vista Mese for a specific month
-    if (dailyViewMode === 'month' && activeMonth !== 'all') {
-      const map = new Map<string, { date: string; anatidi: number; altreSpecie: number; total: number; huntersCount: number }>();
+    // Aggregate by day of the week: Lun (1), Mer (3), Gio (4), Sab (6), Dom (0)
+    // Filtered to activeMonth if dailyViewMode === 'month'
+    const WEEKDAYS_META: Record<number, { short: string; full: string; order: number }> = {
+      1: { short: 'Lun', full: 'Lunedì', order: 1 },
+      2: { short: 'Mar', full: 'Martedì', order: 2 },
+      3: { short: 'Mer', full: 'Mercoledì', order: 3 },
+      4: { short: 'Gio', full: 'Giovedì', order: 4 },
+      5: { short: 'Ven', full: 'Venerdì', order: 5 },
+      6: { short: 'Sab', full: 'Sabato', order: 6 },
+      0: { short: 'Dom', full: 'Domenica', order: 7 }
+    };
 
-      try {
-        const mStart = startOfMonth(parseISO(`${activeMonth}-01`));
-        const mEndRaw = endOfMonth(mStart);
-        const todayDate = parseISO(today);
-        const mEnd = mEndRaw > todayDate && activeMonth === today.slice(0, 7) ? todayDate : mEndRaw;
-        let current = mStart;
-        while (current <= mEnd) {
-          const dateStr = format(current, 'yyyy-MM-dd');
-          const dayOfWeek = getDay(current);
-          const isSilenceDay = dayOfWeek === 2 || dayOfWeek === 5;
-          const assigned = getAssignedHuntersForDate(dateStr, huntingDays, users, settings);
-          if (!isSilenceDay || assigned.length > 0) {
-            map.set(dateStr, {
-              date: dateStr,
-              anatidi: 0,
-              altreSpecie: 0,
-              total: 0,
-              huntersCount: assigned.length
-            });
-          }
-          current = addDays(current, 1);
-        }
-      } catch (e) {
-        console.error('Error building month days:', e);
+    const weekdayMap = new Map<number, { anatidi: number; altreSpecie: number; total: number; datesSet: Set<string> }>();
+    // Always initialize standard hunting weekdays (Lun, Mer, Gio, Sab, Dom)
+    [1, 3, 4, 6, 0].forEach(wd => {
+      weekdayMap.set(wd, { anatidi: 0, altreSpecie: 0, total: 0, datesSet: new Set() });
+    });
+
+    filteredItems.forEach(item => {
+      if (!item.date) return;
+      if (dailyViewMode === 'month' && activeMonth !== 'all' && !item.date.startsWith(activeMonth)) {
+        return;
       }
-
-      filteredItems.forEach(item => {
-        if (!item.date || !item.date.startsWith(activeMonth)) return;
-        if (!map.has(item.date)) {
-          const assigned = getAssignedHuntersForDate(item.date, huntingDays, users, settings);
-          map.set(item.date, {
-            date: item.date,
-            anatidi: 0,
-            altreSpecie: 0,
-            total: 0,
-            huntersCount: assigned.length
-          });
+      try {
+        const parsed = parseISO(item.date);
+        if (isNaN(parsed.getTime())) return;
+        const wd = getDay(parsed);
+        if (!weekdayMap.has(wd)) {
+          weekdayMap.set(wd, { anatidi: 0, altreSpecie: 0, total: 0, datesSet: new Set() });
         }
-        const entry = map.get(item.date)!;
+        const entry = weekdayMap.get(wd)!;
         if (isAnatide(item.species)) {
           entry.anatidi += item.count;
         } else {
           entry.altreSpecie += item.count;
         }
         entry.total += item.count;
-      });
-
-      const list = Array.from(map.values()).map(item => ({
-        ...item,
-        value: pickValue(item),
-        formattedDate: safeFormatDate(item.date, 'dd MMM', { locale: it }),
-        fullDate: formatWithWeekday(item.date),
-        daysCount: 1
-      }));
-
-      return dailySortMode === 'top'
-        ? list.filter(x => x.value > 0).sort((a, b) => b.value - a.value || b.date.localeCompare(a.date))
-        : list.sort((a, b) => a.date.localeCompare(b.date));
-    }
-
-    // Default: all days with catches across season
-    const map = new Map<string, { date: string; anatidi: number; altreSpecie: number; total: number; huntersCount: number }>();
-    filteredItems.forEach(item => {
-      const d = item.date;
-      if (!map.has(d)) {
-        const assigned = getAssignedHuntersForDate(d, huntingDays, users, settings);
-        map.set(d, { date: d, anatidi: 0, altreSpecie: 0, total: 0, huntersCount: assigned.length });
+        entry.datesSet.add(item.date);
+      } catch {
+        // ignore invalid date
       }
-      const entry = map.get(d)!;
-      if (isAnatide(item.species)) {
-        entry.anatidi += item.count;
-      } else {
-        entry.altreSpecie += item.count;
-      }
-      entry.total += item.count;
     });
 
-    const list = Array.from(map.values()).map(item => ({
-      ...item,
-      value: pickValue(item),
-      formattedDate: safeFormatDate(item.date, 'dd MMM', { locale: it }),
-      fullDate: formatWithWeekday(item.date),
-      daysCount: 1
-    }));
+    const list = Array.from(weekdayMap.entries()).map(([wd, stats]) => {
+      const meta = WEEKDAYS_META[wd] || { short: String(wd), full: String(wd), order: 99 };
+      return {
+        date: String(wd),
+        formattedDate: meta.short,
+        fullDate: meta.full,
+        anatidi: stats.anatidi,
+        altreSpecie: stats.altreSpecie,
+        total: stats.total,
+        value: pickValue(stats),
+        daysCount: stats.datesSet.size,
+        order: meta.order
+      };
+    });
 
     return dailySortMode === 'top'
-      ? list.filter(x => x.value > 0).sort((a, b) => b.value - a.value || b.date.localeCompare(a.date))
-      : list.sort((a, b) => a.date.localeCompare(b.date));
-  }, [filteredItems, huntingDays, users, settings, today, dailyTrendView, dailyViewMode, activeMonth, dailySortMode]);
+      ? list.sort((a, b) => b.value - a.value || a.order - b.order)
+      : list.sort((a, b) => a.order - b.order);
+  }, [filteredItems, dailyTrendView, dailyViewMode, activeMonth, dailySortMode]);
 
   const maxDailyValue = React.useMemo(() => {
     return dailyChartData.reduce((max, item) => (item.value > max ? item.value : max), 0);
@@ -735,6 +704,33 @@ export function Harvests() {
     if (maxDailyValue <= 0) return null;
     return dailyChartData.find(d => d.value === maxDailyValue) || null;
   }, [dailyChartData, maxDailyValue]);
+
+  const bestWeekdayOverall = React.useMemo(() => {
+    const WEEKDAYS_FULL: Record<number, string> = {
+      0: 'Domenica',
+      1: 'Lunedì',
+      2: 'Martedì',
+      3: 'Mercoledì',
+      4: 'Giovedì',
+      5: 'Venerdì',
+      6: 'Sabato'
+    };
+    const wdMap = new Map<number, { label: string; total: number; dates: Set<string> }>();
+    filteredItems.forEach(item => {
+      if (!item.date) return;
+      try {
+        const parsed = parseISO(item.date);
+        if (isNaN(parsed.getTime())) return;
+        const wd = getDay(parsed);
+        const existing = wdMap.get(wd) || { label: WEEKDAYS_FULL[wd] || String(wd), total: 0, dates: new Set() };
+        existing.total += item.count;
+        existing.dates.add(item.date);
+        wdMap.set(wd, existing);
+      } catch {}
+    });
+    const sorted = Array.from(wdMap.values()).sort((a, b) => b.total - a.total);
+    return sorted[0] || null;
+  }, [filteredItems]);
 
   const bestDayOverall = React.useMemo(() => {
     if (dateGroups.length === 0) return null;
@@ -1059,25 +1055,27 @@ export function Harvests() {
           <div className="card-polish flex flex-col justify-between border-t-4 border-t-accent-gold">
             <div>
               <div className="flex items-center justify-between mb-2">
-                <span className="text-[0.65rem] font-bold text-slate-gray uppercase tracking-[0.2em]">Giornata Record</span>
+                <span className="text-[0.65rem] font-bold text-slate-gray uppercase tracking-[0.2em]">Giornata Migliore</span>
                 <Trophy size={16} className="text-accent-gold" />
               </div>
-              {bestDayOverall ? (
+              {bestWeekdayOverall ? (
                 <>
                   <p className="text-xl sm:text-2xl font-black text-lake-green tracking-tight leading-tight">
-                    {formatWithWeekday(bestDayOverall.date)}
+                    {bestWeekdayOverall.label}
                   </p>
                   <p className="text-sm font-extrabold text-slate-700 mt-1">
-                    {bestDayOverall.totalCount} {bestDayOverall.totalCount === 1 ? 'capo abbattuto' : 'capi abbattuti'}
+                    {bestWeekdayOverall.total} {bestWeekdayOverall.total === 1 ? 'capo' : 'capi'} ({bestWeekdayOverall.dates.size} {bestWeekdayOverall.dates.size === 1 ? 'uscita' : 'uscite'})
                   </p>
                 </>
               ) : (
                 <p className="text-sm text-slate-400 italic">Nessuna giornata registrata</p>
               )}
             </div>
-            <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Media per giornata</span>
-              <span className="font-black text-slate-800">{averagePerDay} capi</span>
+            <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs gap-2">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 shrink-0">Data record</span>
+              <span className="font-black text-slate-800 truncate">
+                {bestDayOverall ? `${formatWithWeekday(bestDayOverall.date)} (${bestDayOverall.totalCount})` : `Media: ${averagePerDay}`}
+              </span>
             </div>
           </div>
 
@@ -1107,28 +1105,28 @@ export function Harvests() {
           </div>
         </div>
 
-        {/* Chart 1: Catture per Giornata + Pulsante Vista Mese */}
+        {/* Chart 1: Catture per Giornata della Settimana + Pulsante Vista Mese */}
         <div className="card-polish flex flex-col gap-4">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <Calendar size={18} className="text-lake-green" />
                 <h3 className="text-sm font-black uppercase tracking-wider text-slate-800">
-                  Catture per Giornata
+                  Catture per Giornata della Settimana
                 </h3>
                 {bestDayInView && (
                   <span className="inline-flex items-center gap-1 text-[10px] font-black bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 rounded-full">
                     <Trophy size={11} className="text-amber-600" />
-                    Record: {bestDayInView.fullDate} ({bestDayInView.value} capi)
+                    Migliore: {bestDayInView.fullDate} ({bestDayInView.value} capi)
                   </span>
                 )}
               </div>
               <p className="text-[11px] text-slate-400 font-medium mt-0.5">
                 {dailyViewMode === 'month'
                   ? (activeMonth === 'all'
-                      ? 'Confronto totale delle catture mese per mese'
-                      : `Dettaglio giornaliero di ${formatMonthFull(activeMonth)} (la colonna oro indica il record)`)
-                  : 'Confronto di tutte le giornate con catture (la colonna oro indica la giornata record)'}
+                      ? 'Confronto totale delle catture mese per mese nella stagione'
+                      : `Giornate della settimana (Lun, Mer, Gio, Sab, Dom) nel mese di ${formatMonthFull(activeMonth)}`)
+                  : 'Confronto tra Lunedì, Mercoledì, Giovedì, Sabato e Domenica su tutta la stagione (oro = giornata migliore)'}
               </p>
             </div>
 
@@ -1148,7 +1146,7 @@ export function Harvests() {
                 <span>Vista Mese</span>
               </button>
 
-              {/* Sort Toggle: Cronologico vs Top */}
+              {/* Sort Toggle: Settimana vs Top */}
               <div className="flex items-center gap-0.5 bg-slate-100 p-0.5 rounded-lg text-[10px] font-bold">
                 <button
                   type="button"
@@ -1158,7 +1156,7 @@ export function Harvests() {
                     dailySortMode === 'date' ? "bg-white text-slate-900 shadow-xs" : "text-slate-500 hover:text-slate-800"
                   )}
                 >
-                  Cronologico
+                  {dailyViewMode === 'month' && activeMonth === 'all' ? 'Cronologico' : 'Settimana'}
                 </button>
                 <button
                   type="button"
@@ -1223,19 +1221,6 @@ export function Harvests() {
           {dailyViewMode === 'month' && (
             <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200/80 rounded-lg p-2">
               <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setSelectedMonth('all')}
-                  className={cn(
-                    "px-2.5 py-1 rounded-md text-[11px] font-black uppercase tracking-wider transition-all cursor-pointer",
-                    activeMonth === 'all'
-                      ? "bg-lake-green text-white shadow-xs"
-                      : "bg-white text-slate-600 border border-slate-200 hover:border-lake-green"
-                  )}
-                >
-                  Confronto Mesi
-                </button>
-                <div className="h-4 w-px bg-slate-200 mx-0.5 hidden sm:block" />
                 {availableMonths.map(mKey => (
                   <button
                     key={mKey}
@@ -1251,6 +1236,19 @@ export function Harvests() {
                     {formatMonthShort(mKey)}
                   </button>
                 ))}
+                <div className="h-4 w-px bg-slate-200 mx-0.5 hidden sm:block" />
+                <button
+                  type="button"
+                  onClick={() => setSelectedMonth('all')}
+                  className={cn(
+                    "px-2.5 py-1 rounded-md text-[11px] font-black uppercase tracking-wider transition-all cursor-pointer",
+                    activeMonth === 'all'
+                      ? "bg-lake-green text-white shadow-xs"
+                      : "bg-white text-slate-600 border border-slate-200 hover:border-lake-green"
+                  )}
+                >
+                  Confronto Mesi
+                </button>
               </div>
               <span className="text-[11px] font-black text-lake-green px-2">
                 Totale vista: {dailyChartData.reduce((s, d) => s + d.value, 0)} capi
@@ -1265,15 +1263,13 @@ export function Harvests() {
               </div>
             ) : (
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={dailyChartData} margin={{ top: 22, right: 12, left: -18, bottom: 28 }}>
+                <BarChart data={dailyChartData} margin={{ top: 24, right: 12, left: -18, bottom: 16 }}>
                   <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
                   <XAxis
                     dataKey="formattedDate"
-                    tick={{ fontSize: 10, fill: '#64748b', fontWeight: 600 }}
-                    angle={dailyChartData.length > 10 ? -35 : 0}
-                    textAnchor={dailyChartData.length > 10 ? 'end' : 'middle'}
-                    interval={dailyChartData.length > 32 ? 'preserveStartEnd' : 0}
-                    height={dailyChartData.length > 10 ? 50 : 30}
+                    tick={{ fontSize: 12, fill: '#334155', fontWeight: 700 }}
+                    interval={0}
+                    height={32}
                   />
                   <YAxis tick={{ fontSize: 11, fill: '#64748b' }} allowDecimals={false} />
                   <Tooltip
@@ -1282,8 +1278,9 @@ export function Harvests() {
                     formatter={(_value: any, _name: any, item: any) => {
                       const p = item?.payload;
                       if (!p) return ['0 capi', 'Catture'];
+                      const avgStr = p.daysCount > 0 ? ` • media ${(p.value / p.daysCount).toFixed(1)}/uscita su ${p.daysCount}` : '';
                       return [
-                        `${p.value} capi (🦆 ${p.anatidi} Anatidi • 🎯 ${p.altreSpecie} Altre)`,
+                        `${p.value} capi (🦆 ${p.anatidi} Anatidi • 🎯 ${p.altreSpecie} Altre${avgStr})`,
                         dailyViewMode === 'month' && activeMonth === 'all' ? 'Totale Mese' : 'Totale Giornata'
                       ];
                     }}
@@ -1292,7 +1289,7 @@ export function Harvests() {
                       return full || _label;
                     }}
                   />
-                  <Bar dataKey="value" radius={[5, 5, 0, 0]} maxBarSize={44}>
+                  <Bar dataKey="value" radius={[6, 6, 0, 0]} maxBarSize={64}>
                     {dailyChartData.map((entry, index) => {
                       const isRecord = maxDailyValue > 0 && entry.value === maxDailyValue;
                       const defaultColor = dailyTrendView === 'altre' ? '#64748b' : '#2d5a3f';
@@ -1303,14 +1300,12 @@ export function Harvests() {
                         />
                       );
                     })}
-                    {dailyChartData.length <= 35 && (
-                      <LabelList
-                        dataKey="value"
-                        position="top"
-                        formatter={(val: any) => (Number(val) > 0 ? val : '')}
-                        style={{ fontSize: '10px', fill: '#334155', fontWeight: 'bold' }}
-                      />
-                    )}
+                    <LabelList
+                      dataKey="value"
+                      position="top"
+                      formatter={(val: any) => (Number(val) > 0 ? val : '0')}
+                      style={{ fontSize: '12px', fill: '#1e293b', fontWeight: 'bold' }}
+                    />
                   </Bar>
                 </BarChart>
               </ResponsiveContainer>
