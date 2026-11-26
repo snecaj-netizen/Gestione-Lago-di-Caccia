@@ -13,13 +13,13 @@ import {
 } from '../services';
 import { Harvest, UserProfile, HuntingLimit, HuntingDay, LakeSettings, canonicalizeSpecies } from '../types';
 import { useAuth } from '../contexts/AuthContext';
-import { Plus, Target, Trash2, Search, Filter, X, Edit2, User, ChevronDown, ChevronRight, ShieldAlert, Users, Info, Calendar, Maximize } from 'lucide-react';
+import { Plus, Target, Trash2, Search, Filter, X, Edit2, User, ChevronDown, ChevronRight, ShieldAlert, Users, Info, Calendar, Maximize, Trophy } from 'lucide-react';
 import { cn, formatUserName } from '../lib/utils';
-import { format, parseISO, addDays, getDay } from 'date-fns';
+import { format, parseISO, addDays, getDay, startOfMonth, endOfMonth } from 'date-fns';
 import { it } from 'date-fns/locale';
 import { useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, LabelList } from 'recharts';
+import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, LabelList, Cell, CartesianGrid } from 'recharts';
 
 const safeFormatDate = (dateStr: any, formatStr: string, options?: any) => {
   try {
@@ -155,8 +155,11 @@ export function Harvests() {
   const [expandedSpecies, setExpandedSpecies] = useState<Record<string, boolean>>({});
   const [expandedDates, setExpandedDates] = useState<Record<string, boolean>>({});
   const [searchQuery, setSearchQuery] = useState('');
-  const [dailyTrendView, setDailyTrendView] = useState<'anatidi' | 'altre'>('anatidi');
-  const [includeEmptyDays, setIncludeEmptyDays] = useState(false);
+  const [dailyTrendView, setDailyTrendView] = useState<'tutte' | 'anatidi' | 'altre'>('tutte');
+  const [dailyViewMode, setDailyViewMode] = useState<'days' | 'month'>('days');
+  const [selectedMonth, setSelectedMonth] = useState<string | null>(null);
+  const [dailySortMode, setDailySortMode] = useState<'date' | 'top'>('date');
+  const [hunterChartView, setHunterChartView] = useState<'tutte' | 'anatidi' | 'altre'>('tutte');
   const [showDailyChartModal, setShowDailyChartModal] = useState(false);
 
   const toggleSpeciesExpand = (key: string) => {
@@ -536,14 +539,171 @@ export function Harvests() {
 
   const today = format(new Date(), 'yyyy-MM-dd');
 
-  const dailyTrendData = React.useMemo(() => {
-    const map = new Map<string, { date: string; anatidi: number; altreSpecie: number; total: number }>();
-    
-    // Always include days with harvests from filteredItems
+  const availableMonths = React.useMemo(() => {
+    const monthSet = new Set<string>();
+    filteredItems.forEach(item => {
+      if (item.date && item.date.length >= 7) {
+        monthSet.add(item.date.slice(0, 7));
+      }
+    });
+    huntingDays.forEach(hd => {
+      if (hd.date && hd.date.length >= 7 && hd.date <= today) {
+        monthSet.add(hd.date.slice(0, 7));
+      }
+    });
+    if (monthSet.size === 0) {
+      monthSet.add(today.slice(0, 7));
+    }
+    return Array.from(monthSet).sort((a, b) => a.localeCompare(b));
+  }, [filteredItems, huntingDays, today]);
+
+  const latestHarvestMonth = React.useMemo(() => {
+    const harvestMonths = filteredItems
+      .map(i => (i.date && i.date.length >= 7 ? i.date.slice(0, 7) : ''))
+      .filter(Boolean)
+      .sort();
+    return harvestMonths.length > 0
+      ? harvestMonths[harvestMonths.length - 1]
+      : availableMonths[availableMonths.length - 1];
+  }, [filteredItems, availableMonths]);
+
+  const activeMonth = selectedMonth ?? latestHarvestMonth;
+
+  const formatMonthShort = (monthKey: string) => {
+    try {
+      const parsed = parseISO(`${monthKey}-01`);
+      const str = format(parsed, 'MMM yy', { locale: it });
+      return str.charAt(0).toUpperCase() + str.slice(1);
+    } catch {
+      return monthKey;
+    }
+  };
+
+  const formatMonthFull = (monthKey: string) => {
+    try {
+      const parsed = parseISO(`${monthKey}-01`);
+      const str = format(parsed, 'MMMM yyyy', { locale: it });
+      return str.charAt(0).toUpperCase() + str.slice(1);
+    } catch {
+      return monthKey;
+    }
+  };
+
+  const dailyChartData = React.useMemo(() => {
+    const pickValue = (entry: { anatidi: number; altreSpecie: number; total: number }) =>
+      dailyTrendView === 'tutte'
+        ? entry.total
+        : dailyTrendView === 'anatidi'
+          ? entry.anatidi
+          : entry.altreSpecie;
+
+    // Monthly comparison bar chart ("Confronto Mesi") inside Vista Mese
+    if (dailyViewMode === 'month' && activeMonth === 'all') {
+      const monthMap = new Map<string, { key: string; anatidi: number; altreSpecie: number; total: number; daysSet: Set<string> }>();
+      filteredItems.forEach(item => {
+        if (!item.date || item.date.length < 7) return;
+        const mKey = item.date.slice(0, 7);
+        if (!monthMap.has(mKey)) {
+          monthMap.set(mKey, { key: mKey, anatidi: 0, altreSpecie: 0, total: 0, daysSet: new Set() });
+        }
+        const entry = monthMap.get(mKey)!;
+        if (isAnatide(item.species)) {
+          entry.anatidi += item.count;
+        } else {
+          entry.altreSpecie += item.count;
+        }
+        entry.total += item.count;
+        entry.daysSet.add(item.date);
+      });
+
+      const list = Array.from(monthMap.values()).map(m => ({
+        date: m.key,
+        formattedDate: formatMonthShort(m.key),
+        fullDate: formatMonthFull(m.key),
+        anatidi: m.anatidi,
+        altreSpecie: m.altreSpecie,
+        total: m.total,
+        value: pickValue(m),
+        huntersCount: 0,
+        daysCount: m.daysSet.size
+      }));
+
+      return dailySortMode === 'top'
+        ? list.filter(x => x.value > 0).sort((a, b) => b.value - a.value || b.date.localeCompare(a.date))
+        : list.sort((a, b) => a.date.localeCompare(b.date));
+    }
+
+    // Single month daily breakdown when in Vista Mese for a specific month
+    if (dailyViewMode === 'month' && activeMonth !== 'all') {
+      const map = new Map<string, { date: string; anatidi: number; altreSpecie: number; total: number; huntersCount: number }>();
+
+      try {
+        const mStart = startOfMonth(parseISO(`${activeMonth}-01`));
+        const mEndRaw = endOfMonth(mStart);
+        const todayDate = parseISO(today);
+        const mEnd = mEndRaw > todayDate && activeMonth === today.slice(0, 7) ? todayDate : mEndRaw;
+        let current = mStart;
+        while (current <= mEnd) {
+          const dateStr = format(current, 'yyyy-MM-dd');
+          const dayOfWeek = getDay(current);
+          const isSilenceDay = dayOfWeek === 2 || dayOfWeek === 5;
+          const assigned = getAssignedHuntersForDate(dateStr, huntingDays, users, settings);
+          if (!isSilenceDay || assigned.length > 0) {
+            map.set(dateStr, {
+              date: dateStr,
+              anatidi: 0,
+              altreSpecie: 0,
+              total: 0,
+              huntersCount: assigned.length
+            });
+          }
+          current = addDays(current, 1);
+        }
+      } catch (e) {
+        console.error('Error building month days:', e);
+      }
+
+      filteredItems.forEach(item => {
+        if (!item.date || !item.date.startsWith(activeMonth)) return;
+        if (!map.has(item.date)) {
+          const assigned = getAssignedHuntersForDate(item.date, huntingDays, users, settings);
+          map.set(item.date, {
+            date: item.date,
+            anatidi: 0,
+            altreSpecie: 0,
+            total: 0,
+            huntersCount: assigned.length
+          });
+        }
+        const entry = map.get(item.date)!;
+        if (isAnatide(item.species)) {
+          entry.anatidi += item.count;
+        } else {
+          entry.altreSpecie += item.count;
+        }
+        entry.total += item.count;
+      });
+
+      const list = Array.from(map.values()).map(item => ({
+        ...item,
+        value: pickValue(item),
+        formattedDate: safeFormatDate(item.date, 'dd MMM', { locale: it }),
+        fullDate: formatWithWeekday(item.date),
+        daysCount: 1
+      }));
+
+      return dailySortMode === 'top'
+        ? list.filter(x => x.value > 0).sort((a, b) => b.value - a.value || b.date.localeCompare(a.date))
+        : list.sort((a, b) => a.date.localeCompare(b.date));
+    }
+
+    // Default: all days with catches across season
+    const map = new Map<string, { date: string; anatidi: number; altreSpecie: number; total: number; huntersCount: number }>();
     filteredItems.forEach(item => {
       const d = item.date;
       if (!map.has(d)) {
-        map.set(d, { date: d, anatidi: 0, altreSpecie: 0, total: 0 });
+        const assigned = getAssignedHuntersForDate(d, huntingDays, users, settings);
+        map.set(d, { date: d, anatidi: 0, altreSpecie: 0, total: 0, huntersCount: assigned.length });
       }
       const entry = map.get(d)!;
       if (isAnatide(item.species)) {
@@ -554,22 +714,113 @@ export function Harvests() {
       entry.total += item.count;
     });
 
-    // If includeEmptyDays is true, add hunting days that are not already in the map
-    if (includeEmptyDays) {
-      huntingDays.forEach(hd => {
-        if (!map.has(hd.date)) {
-          map.set(hd.date, { date: hd.date, anatidi: 0, altreSpecie: 0, total: 0 });
-        }
-      });
-    }
+    const list = Array.from(map.values()).map(item => ({
+      ...item,
+      value: pickValue(item),
+      formattedDate: safeFormatDate(item.date, 'dd MMM', { locale: it }),
+      fullDate: formatWithWeekday(item.date),
+      daysCount: 1
+    }));
 
-    return Array.from(map.values())
-      .sort((a, b) => a.date.localeCompare(b.date))
-      .map(item => ({
-        ...item,
-        formattedDate: safeFormatDate(item.date, 'dd MMM', { locale: it })
-      }));
-  }, [filteredItems, includeEmptyDays, huntingDays]);
+    return dailySortMode === 'top'
+      ? list.filter(x => x.value > 0).sort((a, b) => b.value - a.value || b.date.localeCompare(a.date))
+      : list.sort((a, b) => a.date.localeCompare(b.date));
+  }, [filteredItems, huntingDays, users, settings, today, dailyTrendView, dailyViewMode, activeMonth, dailySortMode]);
+
+  const maxDailyValue = React.useMemo(() => {
+    return dailyChartData.reduce((max, item) => (item.value > max ? item.value : max), 0);
+  }, [dailyChartData]);
+
+  const bestDayInView = React.useMemo(() => {
+    if (maxDailyValue <= 0) return null;
+    return dailyChartData.find(d => d.value === maxDailyValue) || null;
+  }, [dailyChartData, maxDailyValue]);
+
+  const bestDayOverall = React.useMemo(() => {
+    if (dateGroups.length === 0) return null;
+    return [...dateGroups].sort((a, b) => b.totalCount - a.totalCount || b.date.localeCompare(a.date))[0];
+  }, [dateGroups]);
+
+  const hunterChartData = React.useMemo(() => {
+    const map = new Map<string, {
+      uid: string;
+      fullName: string;
+      anatidi: number;
+      altreSpecie: number;
+      total: number;
+      dates: Set<string>;
+    }>();
+
+    filteredItems.forEach(item => {
+      const key = item.hunterUid || item.hunterName || 'unknown';
+      const userObj = users.find(u => u.uid === item.hunterUid);
+      const displayName = userObj?.displayName || item.hunterName || 'Cacciatore';
+
+      if (!map.has(key)) {
+        map.set(key, {
+          uid: key,
+          fullName: displayName,
+          anatidi: 0,
+          altreSpecie: 0,
+          total: 0,
+          dates: new Set()
+        });
+      }
+      const entry = map.get(key)!;
+      if (isAnatide(item.species)) {
+        entry.anatidi += item.count;
+      } else {
+        entry.altreSpecie += item.count;
+      }
+      entry.total += item.count;
+      if (item.date) entry.dates.add(item.date);
+    });
+
+    const raw = Array.from(map.values()).map(h => {
+      const value = hunterChartView === 'tutte'
+        ? h.total
+        : hunterChartView === 'anatidi'
+          ? h.anatidi
+          : h.altreSpecie;
+      return {
+        uid: h.uid,
+        name: formatUserName(h.fullName),
+        fullName: h.fullName,
+        anatidi: h.anatidi,
+        altreSpecie: h.altreSpecie,
+        total: h.total,
+        value,
+        daysCount: h.dates.size
+      };
+    }).filter(h => h.value > 0);
+
+    const categoryTotal = raw.reduce((sum, h) => sum + h.value, 0);
+
+    return raw
+      .map(h => ({
+        ...h,
+        percentage: categoryTotal > 0 ? ((h.value / categoryTotal) * 100).toFixed(1) : '0.0'
+      }))
+      .sort((a, b) => b.value - a.value || a.name.localeCompare(b.name));
+  }, [filteredItems, users, hunterChartView]);
+
+  const maxHunterValue = React.useMemo(() => {
+    return hunterChartData.length > 0 ? hunterChartData[0].value : 0;
+  }, [hunterChartData]);
+
+  const topHunterOverall = React.useMemo(() => {
+    const map = new Map<string, { fullName: string; total: number }>();
+    filteredItems.forEach(item => {
+      const key = item.hunterUid || item.hunterName || 'unknown';
+      const userObj = users.find(u => u.uid === item.hunterUid);
+      const displayName = userObj?.displayName || item.hunterName || 'Cacciatore';
+      const existing = map.get(key) || { fullName: displayName, total: 0 };
+      existing.total += item.count;
+      map.set(key, existing);
+    });
+    const sorted = Array.from(map.values()).sort((a, b) => b.total - a.total);
+    return sorted[0] || null;
+  }, [filteredItems, users]);
 
   const getSeasonLabel = React.useCallback(() => {
     // 1. Try to extract from limits first
@@ -775,8 +1026,8 @@ export function Harvests() {
 
       {/* Summary Stats & Charts */}
       <div className="space-y-6">
-        {/* Top KPI Cards (2 columns) */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        {/* Top KPI Cards (3 columns) */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-6">
           <div className="card-polish flex flex-col justify-between">
             <div>
               <span className="text-[0.65rem] font-bold text-slate-gray uppercase tracking-[0.2em] mb-2 block">Prelievo Totale</span>
@@ -805,67 +1056,379 @@ export function Harvests() {
             </div>
           </div>
 
-          <div className="card-polish flex flex-col justify-between">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
-              <span className="text-[0.65rem] font-bold text-lake-green uppercase tracking-[0.2em] block">Abbattimenti per Giornata</span>
-              <div className="flex items-center gap-2">
-                {/* Full Screen Chart Button */}
-                <button
-                  onClick={() => setShowDailyChartModal(true)}
-                  title={`Visualizza grafico a schermo intero della stagione ${seasonLabel}`}
-                  className="flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold transition-all border bg-white border-slate-200 text-slate-500 hover:border-lake-green hover:text-lake-green"
-                >
-                  <Maximize size={12} className="text-slate-400" />
-                  <span>Dettaglio Stagione</span>
-                </button>
-
-                {/* View Switcher */}
-                <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded text-[10px] font-bold">
-                  <button
-                    onClick={() => setDailyTrendView('anatidi')}
-                    className={cn(
-                      "px-2 py-0.5 rounded transition-all",
-                      dailyTrendView === 'anatidi' ? "bg-lake-green text-white shadow-sm" : "text-slate-600 hover:text-slate-900"
-                    )}
-                  >
-                    🦆 Anatidi
-                  </button>
-                  <button
-                    onClick={() => setDailyTrendView('altre')}
-                    className={cn(
-                      "px-2 py-0.5 rounded transition-all",
-                      dailyTrendView === 'altre' ? "bg-slate-700 text-white shadow-sm" : "text-slate-600 hover:text-slate-900"
-                    )}
-                  >
-                    🎯 Altre
-                  </button>
-                </div>
+          <div className="card-polish flex flex-col justify-between border-t-4 border-t-accent-gold">
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-[0.65rem] font-bold text-slate-gray uppercase tracking-[0.2em]">Giornata Record</span>
+                <Trophy size={16} className="text-accent-gold" />
               </div>
-            </div>
-            <div className="h-44 w-full">
-              {dailyTrendData.length === 0 ? (
-                <div className="h-full flex items-center justify-center text-slate-400 text-xs italic">
-                  Nessun dato giornaliero
-                </div>
+              {bestDayOverall ? (
+                <>
+                  <p className="text-xl sm:text-2xl font-black text-lake-green tracking-tight leading-tight">
+                    {formatWithWeekday(bestDayOverall.date)}
+                  </p>
+                  <p className="text-sm font-extrabold text-slate-700 mt-1">
+                    {bestDayOverall.totalCount} {bestDayOverall.totalCount === 1 ? 'capo abbattuto' : 'capi abbattuti'}
+                  </p>
+                </>
               ) : (
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={dailyTrendData} margin={{ top: 10, right: 10, left: -20, bottom: 20 }}>
-                    <XAxis dataKey="formattedDate" tick={{ fontSize: 10 }} />
-                    <YAxis tick={{ fontSize: 10 }} allowDecimals={false} />
-                    <Tooltip 
-                      contentStyle={{ backgroundColor: '#fff', borderRadius: '8px', border: '1px solid #e2e8f0', fontSize: '11px' }}
-                      formatter={(value: any) => [`${value} capi`, dailyTrendView === 'anatidi' ? '🦆 Anatidi' : '🎯 Altre Specie']}
-                      labelFormatter={(label) => `Data: ${label}`}
-                    />
-                    {dailyTrendView === 'anatidi' ? (
-                      <Bar dataKey="anatidi" name="anatidi" fill="#2d5a3f" radius={[4, 4, 0, 0]} />
-                    ) : (
-                      <Bar dataKey="altreSpecie" name="altreSpecie" fill="#64748b" radius={[4, 4, 0, 0]} />
-                    )}
-                  </BarChart>
-                </ResponsiveContainer>
+                <p className="text-sm text-slate-400 italic">Nessuna giornata registrata</p>
               )}
             </div>
+            <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Media per giornata</span>
+              <span className="font-black text-slate-800">{averagePerDay} capi</span>
+            </div>
+          </div>
+
+          <div className="card-polish flex flex-col justify-between border-t-4 border-t-lake-green">
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-[0.65rem] font-bold text-slate-gray uppercase tracking-[0.2em]">Cacciatore Top</span>
+                <Trophy size={16} className="text-lake-green" />
+              </div>
+              {topHunterOverall ? (
+                <>
+                  <p className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight leading-tight truncate">
+                    {formatUserName(topHunterOverall.fullName)}
+                  </p>
+                  <p className="text-sm font-extrabold text-lake-green mt-1">
+                    {topHunterOverall.total} {topHunterOverall.total === 1 ? 'cattura totale' : 'catture totali'}
+                  </p>
+                </>
+              ) : (
+                <p className="text-sm text-slate-400 italic">Nessun dato disponibile</p>
+              )}
+            </div>
+            <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Specie più abbattuta</span>
+              <span className="font-black text-slate-800 truncate max-w-[140px]">{dominantSpecies}</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Chart 1: Catture per Giornata + Pulsante Vista Mese */}
+        <div className="card-polish flex flex-col gap-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Calendar size={18} className="text-lake-green" />
+                <h3 className="text-sm font-black uppercase tracking-wider text-slate-800">
+                  Catture per Giornata
+                </h3>
+                {bestDayInView && (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-black bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 rounded-full">
+                    <Trophy size={11} className="text-amber-600" />
+                    Record: {bestDayInView.fullDate} ({bestDayInView.value} capi)
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400 font-medium mt-0.5">
+                {dailyViewMode === 'month'
+                  ? (activeMonth === 'all'
+                      ? 'Confronto totale delle catture mese per mese'
+                      : `Dettaglio giornaliero di ${formatMonthFull(activeMonth)} (la colonna oro indica il record)`)
+                  : 'Confronto di tutte le giornate con catture (la colonna oro indica la giornata record)'}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Vista Mese Toggle Button */}
+              <button
+                type="button"
+                onClick={() => setDailyViewMode(prev => prev === 'days' ? 'month' : 'days')}
+                className={cn(
+                  "flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-black uppercase tracking-wider transition-all border cursor-pointer shadow-2xs",
+                  dailyViewMode === 'month'
+                    ? "bg-accent-gold text-lake-green border-accent-gold shadow-sm"
+                    : "bg-white border-slate-200 text-slate-700 hover:border-lake-green hover:text-lake-green"
+                )}
+              >
+                <Calendar size={13} />
+                <span>Vista Mese</span>
+              </button>
+
+              {/* Sort Toggle: Cronologico vs Top */}
+              <div className="flex items-center gap-0.5 bg-slate-100 p-0.5 rounded-lg text-[10px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setDailySortMode('date')}
+                  className={cn(
+                    "px-2.5 py-1 rounded transition-all cursor-pointer",
+                    dailySortMode === 'date' ? "bg-white text-slate-900 shadow-xs" : "text-slate-500 hover:text-slate-800"
+                  )}
+                >
+                  Cronologico
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDailySortMode('top')}
+                  className={cn(
+                    "px-2.5 py-1 rounded transition-all cursor-pointer",
+                    dailySortMode === 'top' ? "bg-amber-500 text-white shadow-xs" : "text-slate-500 hover:text-slate-800"
+                  )}
+                >
+                  🏆 Classifica
+                </button>
+              </div>
+
+              {/* Species Filter Switcher */}
+              <div className="flex items-center gap-0.5 bg-slate-100 p-0.5 rounded-lg text-[10px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setDailyTrendView('tutte')}
+                  className={cn(
+                    "px-2.5 py-1 rounded transition-all cursor-pointer",
+                    dailyTrendView === 'tutte' ? "bg-lake-green text-white shadow-xs" : "text-slate-600 hover:text-slate-900"
+                  )}
+                >
+                  Tutte
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDailyTrendView('anatidi')}
+                  className={cn(
+                    "px-2.5 py-1 rounded transition-all cursor-pointer",
+                    dailyTrendView === 'anatidi' ? "bg-lake-green text-white shadow-xs" : "text-slate-600 hover:text-slate-900"
+                  )}
+                >
+                  🦆 Anatidi
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDailyTrendView('altre')}
+                  className={cn(
+                    "px-2.5 py-1 rounded transition-all cursor-pointer",
+                    dailyTrendView === 'altre' ? "bg-slate-700 text-white shadow-xs" : "text-slate-600 hover:text-slate-900"
+                  )}
+                >
+                  🎯 Altre
+                </button>
+              </div>
+
+              {/* Full Screen Chart Button */}
+              <button
+                type="button"
+                onClick={() => setShowDailyChartModal(true)}
+                title={`Visualizza grafico a schermo intero della stagione ${seasonLabel}`}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[10px] font-bold transition-all border bg-white border-slate-200 text-slate-600 hover:border-lake-green hover:text-lake-green cursor-pointer"
+              >
+                <Maximize size={12} className="text-slate-400" />
+                <span>Dettaglio Stagione</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Month Picker Sub-bar when Vista Mese is active */}
+          {dailyViewMode === 'month' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200/80 rounded-lg p-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setSelectedMonth('all')}
+                  className={cn(
+                    "px-2.5 py-1 rounded-md text-[11px] font-black uppercase tracking-wider transition-all cursor-pointer",
+                    activeMonth === 'all'
+                      ? "bg-lake-green text-white shadow-xs"
+                      : "bg-white text-slate-600 border border-slate-200 hover:border-lake-green"
+                  )}
+                >
+                  Confronto Mesi
+                </button>
+                <div className="h-4 w-px bg-slate-200 mx-0.5 hidden sm:block" />
+                {availableMonths.map(mKey => (
+                  <button
+                    key={mKey}
+                    type="button"
+                    onClick={() => setSelectedMonth(mKey)}
+                    className={cn(
+                      "px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer",
+                      activeMonth === mKey
+                        ? "bg-accent-gold text-lake-green font-black shadow-xs"
+                        : "bg-white text-slate-600 border border-slate-200 hover:border-lake-green"
+                    )}
+                  >
+                    {formatMonthShort(mKey)}
+                  </button>
+                ))}
+              </div>
+              <span className="text-[11px] font-black text-lake-green px-2">
+                Totale vista: {dailyChartData.reduce((s, d) => s + d.value, 0)} capi
+              </span>
+            </div>
+          )}
+
+          <div className="h-64 sm:h-72 w-full">
+            {dailyChartData.length === 0 ? (
+              <div className="h-full flex items-center justify-center text-slate-400 text-xs italic">
+                Nessun abbattimento registrato per questa selezione
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={dailyChartData} margin={{ top: 22, right: 12, left: -18, bottom: 28 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+                  <XAxis
+                    dataKey="formattedDate"
+                    tick={{ fontSize: 10, fill: '#64748b', fontWeight: 600 }}
+                    angle={dailyChartData.length > 10 ? -35 : 0}
+                    textAnchor={dailyChartData.length > 10 ? 'end' : 'middle'}
+                    interval={dailyChartData.length > 32 ? 'preserveStartEnd' : 0}
+                    height={dailyChartData.length > 10 ? 50 : 30}
+                  />
+                  <YAxis tick={{ fontSize: 11, fill: '#64748b' }} allowDecimals={false} />
+                  <Tooltip
+                    cursor={{ fill: 'rgba(45, 90, 63, 0.06)' }}
+                    contentStyle={{ backgroundColor: '#fff', borderRadius: '10px', border: '1px solid #e2e8f0', fontSize: '12px', boxShadow: '0 8px 20px rgba(0,0,0,0.08)' }}
+                    formatter={(_value: any, _name: any, item: any) => {
+                      const p = item?.payload;
+                      if (!p) return ['0 capi', 'Catture'];
+                      return [
+                        `${p.value} capi (🦆 ${p.anatidi} Anatidi • 🎯 ${p.altreSpecie} Altre)`,
+                        dailyViewMode === 'month' && activeMonth === 'all' ? 'Totale Mese' : 'Totale Giornata'
+                      ];
+                    }}
+                    labelFormatter={(_label, payload) => {
+                      const full = payload?.[0]?.payload?.fullDate;
+                      return full || _label;
+                    }}
+                  />
+                  <Bar dataKey="value" radius={[5, 5, 0, 0]} maxBarSize={44}>
+                    {dailyChartData.map((entry, index) => {
+                      const isRecord = maxDailyValue > 0 && entry.value === maxDailyValue;
+                      const defaultColor = dailyTrendView === 'altre' ? '#64748b' : '#2d5a3f';
+                      return (
+                        <Cell
+                          key={`cell-day-${entry.date}-${index}`}
+                          fill={isRecord ? '#c9a227' : defaultColor}
+                        />
+                      );
+                    })}
+                    {dailyChartData.length <= 35 && (
+                      <LabelList
+                        dataKey="value"
+                        position="top"
+                        formatter={(val: any) => (Number(val) > 0 ? val : '')}
+                        style={{ fontSize: '10px', fill: '#334155', fontWeight: 'bold' }}
+                      />
+                    )}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            )}
+          </div>
+        </div>
+
+        {/* Chart 2: Catture per Cacciatore */}
+        <div className="card-polish flex flex-col gap-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Users size={18} className="text-lake-green" />
+                <h3 className="text-sm font-black uppercase tracking-wider text-slate-800">
+                  Catture per Cacciatore
+                </h3>
+                {hunterChartData.length > 0 && (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-black bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 rounded-full">
+                    <Trophy size={11} className="text-amber-600" />
+                    Top: {hunterChartData[0].name} ({hunterChartData[0].value} capi)
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400 font-medium mt-0.5">
+                Classifica dei cacciatori ordinata dal maggior numero di catture (colonna oro = #1)
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 self-start sm:self-center">
+              <div className="flex items-center gap-0.5 bg-slate-100 p-0.5 rounded-lg text-[10px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setHunterChartView('tutte')}
+                  className={cn(
+                    "px-2.5 py-1 rounded transition-all cursor-pointer",
+                    hunterChartView === 'tutte' ? "bg-lake-green text-white shadow-xs" : "text-slate-600 hover:text-slate-900"
+                  )}
+                >
+                  Tutte
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHunterChartView('anatidi')}
+                  className={cn(
+                    "px-2.5 py-1 rounded transition-all cursor-pointer",
+                    hunterChartView === 'anatidi' ? "bg-lake-green text-white shadow-xs" : "text-slate-600 hover:text-slate-900"
+                  )}
+                >
+                  🦆 Anatidi
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHunterChartView('altre')}
+                  className={cn(
+                    "px-2.5 py-1 rounded transition-all cursor-pointer",
+                    hunterChartView === 'altre' ? "bg-slate-700 text-white shadow-xs" : "text-slate-600 hover:text-slate-900"
+                  )}
+                >
+                  🎯 Altre
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="h-68 sm:h-72 w-full">
+            {hunterChartData.length === 0 ? (
+              <div className="h-full flex items-center justify-center text-slate-400 text-xs italic">
+                Nessuna cattura registrata per questa selezione
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={hunterChartData} margin={{ top: 22, right: 12, left: -18, bottom: 32 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+                  <XAxis
+                    dataKey="name"
+                    tick={{ fontSize: 11, fill: '#334155', fontWeight: 700 }}
+                    angle={hunterChartData.length > 5 ? -28 : 0}
+                    textAnchor={hunterChartData.length > 5 ? 'end' : 'middle'}
+                    interval={0}
+                    height={hunterChartData.length > 5 ? 55 : 32}
+                  />
+                  <YAxis tick={{ fontSize: 11, fill: '#64748b' }} allowDecimals={false} />
+                  <Tooltip
+                    cursor={{ fill: 'rgba(45, 90, 63, 0.06)' }}
+                    contentStyle={{ backgroundColor: '#fff', borderRadius: '10px', border: '1px solid #e2e8f0', fontSize: '12px', boxShadow: '0 8px 20px rgba(0,0,0,0.08)' }}
+                    formatter={(_value: any, _name: any, item: any) => {
+                      const p = item?.payload;
+                      if (!p) return ['0 capi', 'Catture'];
+                      return [
+                        `${p.value} capi (${p.percentage}% • 🦆 ${p.anatidi} / 🎯 ${p.altreSpecie} in ${p.daysCount} giorn.)`,
+                        'Catture'
+                      ];
+                    }}
+                    labelFormatter={(_label, payload) => {
+                      const full = payload?.[0]?.payload?.fullName;
+                      return full || _label;
+                    }}
+                  />
+                  <Bar dataKey="value" radius={[5, 5, 0, 0]} maxBarSize={52}>
+                    {hunterChartData.map((entry, index) => {
+                      const isLeader = maxHunterValue > 0 && entry.value === maxHunterValue;
+                      const defaultColor = hunterChartView === 'altre' ? '#64748b' : '#2d5a3f';
+                      return (
+                        <Cell
+                          key={`cell-hunter-${entry.uid}-${index}`}
+                          fill={isLeader ? '#c9a227' : defaultColor}
+                        />
+                      );
+                    })}
+                    <LabelList
+                      dataKey="value"
+                      position="top"
+                      style={{ fontSize: '11px', fill: '#1e293b', fontWeight: 'bold' }}
+                    />
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            )}
           </div>
         </div>
 
@@ -1544,6 +2107,15 @@ export function Harvests() {
                   {/* View Switcher in Modal */}
                   <div className="hidden sm:flex items-center gap-1 bg-slate-100 p-0.5 rounded text-[10px] font-bold">
                     <button
+                      onClick={() => setDailyTrendView('tutte')}
+                      className={cn(
+                        "px-3 py-1 rounded transition-all",
+                        dailyTrendView === 'tutte' ? "bg-lake-green text-white shadow-sm" : "text-slate-600 hover:text-slate-900"
+                      )}
+                    >
+                      Tutte
+                    </button>
+                    <button
                       onClick={() => setDailyTrendView('anatidi')}
                       className={cn(
                         "px-3 py-1 rounded transition-all",
@@ -1575,6 +2147,15 @@ export function Harvests() {
               {/* Mobile View Switcher */}
               <div className="sm:hidden p-4 border-b border-slate-50 flex justify-center">
                 <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded text-xs font-bold w-full">
+                  <button
+                    onClick={() => setDailyTrendView('tutte')}
+                    className={cn(
+                      "flex-1 py-2 rounded transition-all",
+                      dailyTrendView === 'tutte' ? "bg-lake-green text-white shadow-sm" : "text-slate-600"
+                    )}
+                  >
+                    Tutte
+                  </button>
                   <button
                     onClick={() => setDailyTrendView('anatidi')}
                     className={cn(
@@ -1634,17 +2215,26 @@ export function Harvests() {
                               : '';
                             return [
                               `${value} esemplari${note}`, 
-                              dailyTrendView === 'anatidi' ? '🦆 Anatidi' : '🎯 Altre Specie'
+                              dailyTrendView === 'tutte' ? 'Totale Catture' : dailyTrendView === 'anatidi' ? '🦆 Anatidi' : '🎯 Altre Specie'
                             ];
                           }}
                           labelFormatter={(label) => `Data: ${label}`}
                         />
-                        {dailyTrendView === 'anatidi' ? (
+                        {dailyTrendView === 'tutte' ? (
+                          <Bar dataKey="total" name="total" fill="#2d5a3f" radius={[6, 6, 0, 0]} barSize={32}>
+                            <LabelList 
+                              dataKey="total" 
+                              position="top" 
+                              formatter={(val: any) => Number(val) > 0 ? val : ''}
+                              style={{ fontSize: '10px', fill: '#2d5a3f', fontWeight: 'bold' }} 
+                            />
+                          </Bar>
+                        ) : dailyTrendView === 'anatidi' ? (
                           <Bar dataKey="anatidi" name="anatidi" fill="#2d5a3f" radius={[6, 6, 0, 0]} barSize={32}>
                             <LabelList 
                               dataKey="anatidi" 
                               position="top" 
-                              formatter={(val: number) => val > 0 ? val : ''}
+                              formatter={(val: any) => Number(val) > 0 ? val : ''}
                               style={{ fontSize: '10px', fill: '#2d5a3f', fontWeight: 'bold' }} 
                             />
                           </Bar>
@@ -1653,7 +2243,7 @@ export function Harvests() {
                             <LabelList 
                               dataKey="altreSpecie" 
                               position="top" 
-                              formatter={(val: number) => val > 0 ? val : ''}
+                              formatter={(val: any) => Number(val) > 0 ? val : ''}
                               style={{ fontSize: '10px', fill: '#475569', fontWeight: 'bold' }} 
                             />
                           </Bar>
