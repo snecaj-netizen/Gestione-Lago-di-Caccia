@@ -155,11 +155,11 @@ export function Harvests() {
   const [expandedSpecies, setExpandedSpecies] = useState<Record<string, boolean>>({});
   const [expandedDates, setExpandedDates] = useState<Record<string, boolean>>({});
   const [searchQuery, setSearchQuery] = useState('');
-  const [dailyTrendView, setDailyTrendView] = useState<'tutte' | 'anatidi' | 'altre'>('tutte');
+  const [dailyTrendView, setDailyTrendView] = useState<'tutte' | 'anatidi' | 'altre'>('anatidi');
   const [dailyViewMode, setDailyViewMode] = useState<'days' | 'month'>('days');
   const [selectedMonth, setSelectedMonth] = useState<string | null>(null);
   const [dailySortMode, setDailySortMode] = useState<'date' | 'top'>('date');
-  const [hunterChartView, setHunterChartView] = useState<'tutte' | 'anatidi' | 'altre'>('tutte');
+  const [hunterChartView, setHunterChartView] = useState<'tutte' | 'anatidi' | 'altre'>('anatidi');
   const [showDailyChartModal, setShowDailyChartModal] = useState(false);
 
   const toggleSpeciesExpand = (key: string) => {
