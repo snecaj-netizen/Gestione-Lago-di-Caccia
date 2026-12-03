@@ -161,6 +161,8 @@ export function Harvests() {
   const [dailySortMode, setDailySortMode] = useState<'date' | 'top'>('date');
   const [hunterChartView, setHunterChartView] = useState<'tutte' | 'anatidi' | 'altre'>('anatidi');
   const [showDailyChartModal, setShowDailyChartModal] = useState(false);
+  const [editingSourceIds, setEditingSourceIds] = useState<string[]>([]);
+  const [deleteSourceIds, setDeleteSourceIds] = useState<string[]>([]);
 
   const toggleSpeciesExpand = (key: string) => {
     setExpandedSpecies(prev => ({
@@ -218,7 +220,7 @@ export function Harvests() {
     if (highlightId && !loading && items.length > 0) {
       const targetItem = items.find(i => i.id === highlightId);
       if (targetItem) {
-        const key = `${targetItem.date}_${targetItem.species}`;
+        const key = `${targetItem.date}_${canonicalizeSpecies(targetItem.species)}`;
         setExpandedDates(prev => ({ ...prev, [targetItem.date]: true }));
         setExpandedSpecies(prev => ({ ...prev, [key]: true }));
       }
@@ -260,6 +262,7 @@ export function Harvests() {
 
   const handleOpenAdd = () => {
     setEditingItem(null);
+    setEditingSourceIds([]);
     setFormData({
       date: format(new Date(), 'yyyy-MM-dd'),
       species: '',
@@ -270,8 +273,9 @@ export function Harvests() {
     setShowModal(true);
   };
 
-  const handleOpenEdit = (item: Harvest) => {
+  const handleOpenEdit = (item: Harvest & { mergedSourceIds?: string[] }) => {
     setEditingItem(item);
+    setEditingSourceIds(item.mergedSourceIds && item.mergedSourceIds.length > 0 ? item.mergedSourceIds : [item.id]);
     setFormData({
       date: item.date,
       species: item.species,
@@ -310,14 +314,48 @@ export function Harvests() {
     try {
       const canonicalSpecies = canonicalizeSpecies(formData.species);
       if (editingItem) {
-        // Editing an existing single record
-        await updateHarvest(editingItem.id, {
-          date: formData.date,
-          species: canonicalSpecies,
-          count: parsedCount,
-          hunterUid: formData.hunterUid || editingItem.hunterUid,
-          hunterName: formData.hunterName || editingItem.hunterName
-        });
+        const targetHunterUid = formData.hunterUid || editingItem.hunterUid;
+        const targetHunterName = formData.hunterName || editingItem.hunterName;
+        const excludedIds = new Set<string>(editingSourceIds.length > 0 ? editingSourceIds : [editingItem.id]);
+
+        // Check if moving/editing onto an existing record of the same date + species + hunter
+        const matchingOtherRecords = items.filter(h =>
+          !excludedIds.has(h.id) &&
+          h.date === formData.date &&
+          canonicalizeSpecies(h.species).toLowerCase() === canonicalSpecies.toLowerCase() &&
+          (h.hunterUid === targetHunterUid || (!h.hunterUid && h.hunterName.toLowerCase().trim() === targetHunterName.toLowerCase().trim()))
+        );
+
+        if (matchingOtherRecords.length > 0) {
+          const primaryTarget = matchingOtherRecords[0];
+          const existingOtherTotal = matchingOtherRecords.reduce((sum, r) => sum + r.count, 0);
+          await updateHarvest(primaryTarget.id, {
+            date: formData.date,
+            species: canonicalSpecies,
+            count: existingOtherTotal + parsedCount,
+            hunterUid: targetHunterUid,
+            hunterName: targetHunterName
+          });
+          // Clean up edited source records and any duplicate destination records
+          const idsToRemove = [
+            ...Array.from(excludedIds),
+            ...matchingOtherRecords.slice(1).map(r => r.id)
+          ];
+          await Promise.all(idsToRemove.map(id => deleteHarvest(id)));
+        } else {
+          // Update primary editing record and remove any duplicate merged records from historical data
+          await updateHarvest(editingItem.id, {
+            date: formData.date,
+            species: canonicalSpecies,
+            count: parsedCount,
+            hunterUid: targetHunterUid,
+            hunterName: targetHunterName
+          });
+          const extraMergedIds = Array.from(excludedIds).filter(id => id !== editingItem.id);
+          if (extraMergedIds.length > 0) {
+            await Promise.all(extraMergedIds.map(id => deleteHarvest(id)));
+          }
+        }
       } else {
         // Adding new harvest: Automatic distribution among assigned hunters for that date
         // If no hunters assigned (e.g. admin inserting on unassigned day), fall back to creator
@@ -330,20 +368,48 @@ export function Harvests() {
         const remainder = parsedCount % numHunters;
 
         const harvestsToAdd: Omit<Harvest, 'id'>[] = [];
+        const updatePromises: Promise<any>[] = [];
 
         targetHunters.forEach((hunter, index) => {
           // Distribute remainder 1 by 1 to hunters from index 0 up to remainder - 1
           const hunterCount = baseShare + (index < remainder ? 1 : 0);
           if (hunterCount > 0) {
-            harvestsToAdd.push({
-              date: formData.date,
-              species: canonicalSpecies,
-              count: hunterCount,
-              hunterUid: hunter.uid,
-              hunterName: hunter.displayName
-            });
+            // Check if this hunter already has a harvest for the same date and species
+            const existingMatches = items.filter(h =>
+              h.date === formData.date &&
+              canonicalizeSpecies(h.species).toLowerCase() === canonicalSpecies.toLowerCase() &&
+              (h.hunterUid === hunter.uid || (!h.hunterUid && h.hunterName.toLowerCase().trim() === hunter.displayName.toLowerCase().trim()))
+            );
+
+            if (existingMatches.length > 0) {
+              const primaryMatch = existingMatches[0];
+              const currentTotal = existingMatches.reduce((sum, m) => sum + m.count, 0);
+              updatePromises.push(
+                updateHarvest(primaryMatch.id, {
+                  count: currentTotal + hunterCount,
+                  species: canonicalSpecies,
+                  hunterName: hunter.displayName
+                })
+              );
+              // Clean up any pre-existing duplicate docs for the same date+species+hunter
+              existingMatches.slice(1).forEach(dup => {
+                updatePromises.push(deleteHarvest(dup.id));
+              });
+            } else {
+              harvestsToAdd.push({
+                date: formData.date,
+                species: canonicalSpecies,
+                count: hunterCount,
+                hunterUid: hunter.uid,
+                hunterName: hunter.displayName
+              });
+            }
           }
         });
+
+        if (updatePromises.length > 0) {
+          await Promise.all(updatePromises);
+        }
 
         if (harvestsToAdd.length === 1) {
           await addHarvest(harvestsToAdd[0]);
@@ -361,9 +427,11 @@ export function Harvests() {
   const handleDelete = async () => {
     if (!itemToDelete) return;
     try {
-      await deleteHarvest(itemToDelete.id);
+      const idsToDelete = deleteSourceIds.length > 0 ? deleteSourceIds : [itemToDelete.id];
+      await Promise.all(idsToDelete.map(id => deleteHarvest(id)));
       setShowDeleteConfirm(false);
       setItemToDelete(null);
+      setDeleteSourceIds([]);
     } catch (err: any) {
       console.error(err);
       alert("Errore durante l'eliminazione: " + (err.message || "Errore sconosciuto"));
@@ -438,11 +506,15 @@ export function Harvests() {
     .reduce((acc, h) => acc + h.count, 0);
   const otherBirds = totalBirds - anatidaeBirds;
 
-  // Group items by date, then by species
+  // Group items by date, then by species, then consolidate by hunter
+  type ConsolidatedHarvestItem = Harvest & {
+    mergedSourceIds: string[];
+  };
+
   interface SpeciesGroup {
     species: string;
     totalCount: number;
-    items: Harvest[];
+    items: ConsolidatedHarvestItem[];
   }
 
   interface DateGroup {
@@ -467,23 +539,46 @@ export function Harvests() {
       const dateItems = dateMap.get(dateStr) || [];
       const totalDateCount = dateItems.reduce((sum, i) => sum + i.count, 0);
 
-      // Group by species within this date
+      // Group by canonical species within this date
       const speciesMap = new Map<string, Harvest[]>();
       dateItems.forEach(item => {
-        const list = speciesMap.get(item.species) || [];
+        const canon = canonicalizeSpecies(item.species);
+        const list = speciesMap.get(canon) || [];
         list.push(item);
-        speciesMap.set(item.species, list);
+        speciesMap.set(canon, list);
       });
 
-      // Sort species alphabetically or by count desc
+      // Sort species alphabetically
       const sortedSpeciesNames = Array.from(speciesMap.keys()).sort((a, b) => a.localeCompare(b));
       const speciesGroups: SpeciesGroup[] = sortedSpeciesNames.map(speciesName => {
         const speciesItems = speciesMap.get(speciesName) || [];
         const speciesTotal = speciesItems.reduce((s, i) => s + i.count, 0);
+
+        // Consolidate multiple rows for the same hunter within the same day & species
+        const hunterMap = new Map<string, ConsolidatedHarvestItem>();
+        speciesItems.forEach(item => {
+          const hunterKey = item.hunterUid || item.hunterName.toLowerCase().trim();
+          const existing = hunterMap.get(hunterKey);
+          if (existing) {
+            existing.count += item.count;
+            existing.mergedSourceIds.push(item.id);
+          } else {
+            hunterMap.set(hunterKey, {
+              ...item,
+              species: speciesName,
+              mergedSourceIds: [item.id]
+            });
+          }
+        });
+
+        const consolidatedItems = Array.from(hunterMap.values()).sort((a, b) =>
+          b.count - a.count || a.hunterName.localeCompare(b.hunterName)
+        );
+
         return {
           species: speciesName,
           totalCount: speciesTotal,
-          items: speciesItems
+          items: consolidatedItems
         };
       });
 
@@ -2005,7 +2100,7 @@ export function Harvests() {
                                             id={`harvest-${item.id}`}
                                             className={cn(
                                               "hover:bg-white/80 transition-colors",
-                                              item.id === highlightId ? "bg-lake-green/10" : ""
+                                              item.mergedSourceIds.includes(highlightId || '') ? "bg-lake-green/10" : ""
                                             )}
                                           >
                                             <td className="py-2.5 pl-2 font-bold text-xs sm:text-sm text-slate-800 flex items-center gap-2">
@@ -2039,6 +2134,7 @@ export function Harvests() {
                                                   <button 
                                                     onClick={() => {
                                                       setItemToDelete(item);
+                                                      setDeleteSourceIds(item.mergedSourceIds);
                                                       setShowDeleteConfirm(true);
                                                     }}
                                                     className="p-1 rounded hover:bg-rose-100 text-slate-400 hover:text-rose-600 transition-colors"
@@ -2181,13 +2277,31 @@ export function Harvests() {
                 ) : (
                   <div className="h-full w-full">
                     <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={fullScreenTrendData} margin={{ top: 20, right: 20, left: 0, bottom: 70 }}>
+                      <BarChart data={fullScreenTrendData} margin={{ top: 20, right: 20, left: 0, bottom: 75 }}>
                         <XAxis 
                           dataKey="formattedDate" 
-                          tick={{ fontSize: 11, fill: '#64748b', fontWeight: 'bold' }} 
-                          angle={-45} 
-                          textAnchor="end"
                           interval={0}
+                          tick={(tickProps: any) => {
+                            const { x, y, payload } = tickProps;
+                            const entry = fullScreenTrendData[payload?.index] || fullScreenTrendData.find(d => d.formattedDate === payload?.value);
+                            const isNoHunter = Boolean(entry && entry.huntersCount === 0 && entry.total === 0);
+                            return (
+                              <g transform={`translate(${x},${y})`}>
+                                <text
+                                  x={0}
+                                  y={0}
+                                  dy={12}
+                                  textAnchor="end"
+                                  fill={isNoHunter ? '#dc2626' : '#64748b'}
+                                  fontSize={11}
+                                  fontWeight={isNoHunter ? 800 : 700}
+                                  transform="rotate(-45)"
+                                >
+                                  {payload?.value}
+                                </text>
+                              </g>
+                            );
+                          }}
                         />
                         <YAxis 
                           tick={{ fontSize: 12, fill: '#64748b' }} 
@@ -2205,9 +2319,12 @@ export function Harvests() {
                           }}
                           formatter={(value: any, _name: any, item: any) => {
                             const hunters = item?.payload?.huntersCount ?? 0;
-                            const note = value === 0 
-                              ? (hunters === 0 ? ' (Nessun cacciatore)' : ` (${hunters} presenz${hunters === 1 ? 'a' : 'e'})`)
-                              : '';
+                            const totalDay = item?.payload?.total ?? 0;
+                            const note = hunters === 0 && totalDay === 0
+                              ? ' (Nessun cacciatore — non si è cacciato)'
+                              : value === 0
+                                ? ` (${hunters} presenz${hunters === 1 ? 'a' : 'e'})`
+                                : '';
                             return [
                               `${value} esemplari${note}`, 
                               dailyTrendView === 'tutte' ? 'Totale Catture' : dailyTrendView === 'anatidi' ? '🦆 Anatidi' : '🎯 Altre Specie'
@@ -2215,34 +2332,61 @@ export function Harvests() {
                           }}
                           labelFormatter={(label) => `Data: ${label}`}
                         />
-                        {dailyTrendView === 'tutte' ? (
-                          <Bar dataKey="total" name="total" fill="#2d5a3f" radius={[6, 6, 0, 0]} barSize={32}>
-                            <LabelList 
-                              dataKey="total" 
-                              position="top" 
-                              formatter={(val: any) => Number(val) > 0 ? val : ''}
-                              style={{ fontSize: '10px', fill: '#2d5a3f', fontWeight: 'bold' }} 
-                            />
-                          </Bar>
-                        ) : dailyTrendView === 'anatidi' ? (
-                          <Bar dataKey="anatidi" name="anatidi" fill="#2d5a3f" radius={[6, 6, 0, 0]} barSize={32}>
-                            <LabelList 
-                              dataKey="anatidi" 
-                              position="top" 
-                              formatter={(val: any) => Number(val) > 0 ? val : ''}
-                              style={{ fontSize: '10px', fill: '#2d5a3f', fontWeight: 'bold' }} 
-                            />
-                          </Bar>
-                        ) : (
-                          <Bar dataKey="altreSpecie" name="altreSpecie" fill="#64748b" radius={[6, 6, 0, 0]} barSize={32}>
-                            <LabelList 
-                              dataKey="altreSpecie" 
-                              position="top" 
-                              formatter={(val: any) => Number(val) > 0 ? val : ''}
-                              style={{ fontSize: '10px', fill: '#475569', fontWeight: 'bold' }} 
-                            />
-                          </Bar>
-                        )}
+                        {(() => {
+                          const renderNoHunterBackground = (bgProps: any) => {
+                            const { x, y, width, height, index, payload } = bgProps;
+                            const entry = payload || fullScreenTrendData[index];
+                            const isNoHunter = Boolean(entry && entry.huntersCount === 0 && entry.total === 0);
+                            if (!isNoHunter) {
+                              return <rect x={x} y={y} width={width} height={height} fill="transparent" />;
+                            }
+                            return (
+                              <rect
+                                x={x}
+                                y={y}
+                                width={width}
+                                height={height}
+                                rx={6}
+                                ry={6}
+                                fill="#ef4444"
+                                fillOpacity={0.18}
+                                stroke="#dc2626"
+                                strokeOpacity={0.45}
+                                strokeWidth={1}
+                                strokeDasharray="3 3"
+                              />
+                            );
+                          };
+
+                          return dailyTrendView === 'tutte' ? (
+                            <Bar dataKey="total" name="total" fill="#2d5a3f" radius={[6, 6, 0, 0]} barSize={32} background={renderNoHunterBackground}>
+                              <LabelList 
+                                dataKey="total" 
+                                position="top" 
+                                formatter={(val: any) => Number(val) > 0 ? val : ''}
+                                style={{ fontSize: '10px', fill: '#2d5a3f', fontWeight: 'bold' }} 
+                              />
+                            </Bar>
+                          ) : dailyTrendView === 'anatidi' ? (
+                            <Bar dataKey="anatidi" name="anatidi" fill="#2d5a3f" radius={[6, 6, 0, 0]} barSize={32} background={renderNoHunterBackground}>
+                              <LabelList 
+                                dataKey="anatidi" 
+                                position="top" 
+                                formatter={(val: any) => Number(val) > 0 ? val : ''}
+                                style={{ fontSize: '10px', fill: '#2d5a3f', fontWeight: 'bold' }} 
+                              />
+                            </Bar>
+                          ) : (
+                            <Bar dataKey="altreSpecie" name="altreSpecie" fill="#64748b" radius={[6, 6, 0, 0]} barSize={32} background={renderNoHunterBackground}>
+                              <LabelList 
+                                dataKey="altreSpecie" 
+                                position="top" 
+                                formatter={(val: any) => Number(val) > 0 ? val : ''}
+                                style={{ fontSize: '10px', fill: '#475569', fontWeight: 'bold' }} 
+                              />
+                            </Bar>
+                          );
+                        })()}
                       </BarChart>
                     </ResponsiveContainer>
                   </div>
@@ -2250,8 +2394,8 @@ export function Harvests() {
               </div>
 
               {/* Modal Footer */}
-              <div className="p-4 bg-slate-50 border-t border-slate-100 flex items-center justify-between text-[10px] font-black uppercase tracking-widest text-slate-400">
-                <div className="flex gap-4">
+              <div className="p-4 bg-slate-50 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[10px] font-black uppercase tracking-widest text-slate-400">
+                <div className="flex flex-wrap gap-4">
                   <span className="flex items-center gap-1.5">
                     <div className="w-2 h-2 rounded-full bg-lake-green"></div>
                     Anatidi
@@ -2259,6 +2403,10 @@ export function Harvests() {
                   <span className="flex items-center gap-1.5">
                     <div className="w-2 h-2 rounded-full bg-slate-500"></div>
                     Altre Specie
+                  </span>
+                  <span className="flex items-center gap-1.5 text-red-600">
+                    <div className="w-2.5 h-2.5 rounded-xs bg-red-500/20 border border-red-500"></div>
+                    Nessun cacciatore (non si è cacciato)
                   </span>
                 </div>
                 <span>Stagione Venatoria {seasonLabel}</span>
