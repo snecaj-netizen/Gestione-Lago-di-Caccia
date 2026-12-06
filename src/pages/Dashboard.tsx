@@ -10,7 +10,8 @@ import {
 import { Transaction, Harvest, UserProfile, HuntingLimit, LakeSettings, BudgetItem } from '../types';
 import { useAuth } from '../contexts/AuthContext';
 import { BirthdayBanner } from '../components/BirthdayBanner';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
+import { CashOverviewView } from '../components/CashOverviewView';
 import { 
   TrendingUp, 
   TrendingDown, 
@@ -65,6 +66,16 @@ export function Dashboard() {
   const [settings, setSettings] = useState<LakeSettings | null>(null);
   const [budgetItems, setBudgetItems] = useState<BudgetItem[]>([]);
   const [loading, setLoading] = useState(true);
+
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeView: 'overview' | 'cassa' = searchParams.get('view') === 'cassa' ? 'cassa' : 'overview';
+  const setActiveView = (view: 'overview' | 'cassa') => {
+    if (view === 'cassa') {
+      setSearchParams({ view: 'cassa' });
+    } else {
+      setSearchParams({});
+    }
+  };
 
   // Modals for Quote & Expenses details
   const [showQuotistiModal, setShowQuotistiModal] = useState(false);
@@ -234,26 +245,81 @@ export function Dashboard() {
       <header className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
         <div>
           <h1 className="text-3xl font-serif text-lake-green">Gestione Lago di Caccia</h1>
-          <p className="text-slate-gray font-medium">Panoramica attività e bilancio</p>
+          <p className="text-slate-gray font-medium">
+            {activeView === 'cassa'
+              ? 'Vista dedicata a cassa, budget spese, soci e quote'
+              : 'Panoramica attività e bilancio'}
+          </p>
         </div>
-        <a 
-          href="https://maps.app.goo.gl/ZW3CcZraufAy5dXr7?g_st=ac" 
-          target="_blank" 
-          rel="noopener noreferrer"
-          className="text-[0.8rem] bg-white px-4 py-2 rounded border border-slate-200 font-bold text-slate-gray shadow-sm hover:border-lake-green hover:text-lake-green transition-all flex items-center gap-2 group"
-        >
-          <span className="group-hover:animate-pulse">📍</span> Lago Principale • Stagione {seasonLabel}
-          <ExternalLink size={12} className="text-slate-300 group-hover:text-lake-green" />
-        </a>
+
+        <div className="flex flex-wrap items-center gap-3 w-full md:w-auto justify-between md:justify-end">
+          {/* Dedicated View Switcher */}
+          <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg border border-slate-200">
+            <button
+              type="button"
+              onClick={() => setActiveView('overview')}
+              className={cn(
+                "px-3.5 py-1.5 text-xs font-semibold rounded-md transition-all whitespace-nowrap shrink-0 cursor-pointer",
+                activeView === 'overview'
+                  ? "bg-white text-lake-green shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
+              )}
+            >
+              Panoramica
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView('cassa')}
+              className={cn(
+                "px-3.5 py-1.5 text-xs font-semibold rounded-md transition-all whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer",
+                activeView === 'cassa'
+                  ? "bg-lake-green text-white shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
+              )}
+            >
+              <Wallet size={13} />
+              Situazione Cassa
+            </button>
+          </div>
+
+          <a 
+            href="https://maps.app.goo.gl/ZW3CcZraufAy5dXr7?g_st=ac" 
+            target="_blank" 
+            rel="noopener noreferrer"
+            className="text-[0.8rem] bg-white px-3.5 py-2 rounded-lg border border-slate-200 font-bold text-slate-gray shadow-sm hover:border-lake-green hover:text-lake-green transition-all flex items-center gap-2 group whitespace-nowrap shrink-0"
+          >
+            <span>📍</span> Lago • {seasonLabel}
+            <ExternalLink size={12} className="text-slate-300 group-hover:text-lake-green" />
+          </a>
+        </div>
       </header>
 
+      {activeView === 'cassa' ? (
+        <CashOverviewView
+          seasonLabel={seasonLabel}
+          txs={txs}
+          budgetItems={budgetItems}
+          totalIncome={totalIncome}
+          totalExpense={totalExpense}
+          totalBalance={totalBalance}
+          budgetExpense={budgetExpense}
+          totalExpectedQuotas={totalExpectedQuotas}
+          quotistiSummary={quotistiSummary}
+          sociCassa={sociCassa}
+        />
+      ) : (
+        <>
       {/* KPI Stats Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-        {/* Card 1: Saldo Cassa Totale (in rosso se negativo) */}
-        <div className={cn(
-          "card-polish flex flex-col justify-between transition-all",
-          isNegativeBalance && "border-rose-200 bg-rose-50/20"
-        )}>
+        {/* Card 1: Saldo Cassa Totale (clicca per aprire la vista dedicata Situazione Cassa) */}
+        <div
+          onClick={() => setActiveView('cassa')}
+          className={cn(
+            "card-polish flex flex-col justify-between transition-all cursor-pointer hover:border-lake-green hover:shadow-md group",
+            isNegativeBalance && "border-rose-200 bg-rose-50/20"
+          )}
+          title="Apri la vista dedicata Situazione Cassa"
+        >
           <div className="flex justify-between items-start">
             <span className="text-[0.75rem] font-bold text-slate-gray uppercase tracking-widest leading-none">
               Saldo Cassa Tot.
@@ -262,21 +328,24 @@ export function Dashboard() {
           </div>
           <div>
             <p className={cn(
-              "text-3xl font-bold tracking-tighter",
+              "text-3xl font-bold tracking-tighter tabular-nums",
               isNegativeBalance ? "text-rose-600 font-black" : "text-slate-900"
             )}>
               {totalBalance < 0 ? `-€${Math.abs(totalBalance).toLocaleString()}` : `€${totalBalance.toLocaleString()}`}
             </p>
-            <div className="mt-2 flex items-center justify-between text-[10px] font-bold">
+            <div className="mt-2 flex items-center justify-between text-[10px] font-bold gap-2">
               {isNegativeBalance ? (
-                <span className="text-rose-600 bg-rose-100/70 px-2 py-0.5 rounded border border-rose-200">
+                <span className="text-rose-600">
                   ⚠ Disavanzo di cassa
                 </span>
               ) : (
-                <span className="text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-100">
+                <span className="text-emerald-700">
                   ✓ Saldo in attivo
                 </span>
               )}
+              <span className="text-lake-green font-black flex items-center gap-0.5 group-hover:underline whitespace-nowrap shrink-0">
+                Vista Cassa <ChevronRight size={12} />
+              </span>
             </div>
           </div>
         </div>
@@ -621,6 +690,8 @@ export function Dashboard() {
           </div>
         </section>
       </div>
+        </>
+      )}
 
       {/* MODAL 1: Popup Dettaglio Quotisti & Saldo */}
       <AnimatePresence>
