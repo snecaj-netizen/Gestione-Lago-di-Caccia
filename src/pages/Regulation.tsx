@@ -5,6 +5,7 @@ import { RegulationSummary } from '../types';
 import { FileText, BookOpen, Search, Send, Sparkles, Clock, Calendar, CheckCircle, AlertTriangle, AlertCircle, Trash2, RefreshCw } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { motion, AnimatePresence } from 'motion/react';
+import { authFetch } from '../lib/authSession';
 
 const safeFormatLocaleDate = (dateStr: any) => {
   try {
@@ -57,7 +58,7 @@ export function Regulation() {
     setAnswer(null);
 
     try {
-      const response = await fetch('/api/regulation/ask', {
+      const response = await authFetch('/api/regulation/ask', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ question: question.trim() })
@@ -90,7 +91,7 @@ export function Regulation() {
       await clearRegulationSummary();
 
       // 2. Fetch new extraction from backend
-      const response = await fetch('/api/admin/extract-regulation-summary', {
+      const response = await authFetch('/api/admin/extract-regulation-summary', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' }
       });

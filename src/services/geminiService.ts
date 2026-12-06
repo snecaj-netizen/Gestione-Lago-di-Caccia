@@ -1,4 +1,5 @@
 import { Recipe } from "../types";
+import { authFetch } from "../lib/authSession";
 
 export async function aiSearchRecipes(query: string, recipes: Recipe[]): Promise<string[]> {
   if (!query || recipes.length === 0) return recipes.map(r => r.id);
@@ -13,7 +14,7 @@ export async function aiSearchRecipes(query: string, recipes: Recipe[]): Promise
       ingredients: r.ingredients
     }));
 
-    const response = await fetch("/api/ai/recipe-search", {
+    const response = await authFetch("/api/ai/recipe-search", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ query, recipes: recipesSummary }),
@@ -37,7 +38,7 @@ export async function aiSearchRecipes(query: string, recipes: Recipe[]): Promise
 
 export async function generateRecipeWithAI(prompt: string): Promise<Partial<Recipe>> {
   try {
-    const response = await fetch("/api/ai/recipe-generate", {
+    const response = await authFetch("/api/ai/recipe-generate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ prompt }),

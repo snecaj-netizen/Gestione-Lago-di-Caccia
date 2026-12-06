@@ -1,40 +1,43 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
-import { 
-  onAuthStateChanged, 
-  signInWithPopup, 
-  GoogleAuthProvider, 
-  signOut, 
-  User 
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  GoogleAuthProvider,
+  signOut,
+  User
 } from 'firebase/auth';
 import { auth, db } from '../firebase';
-import { ensureUserProfile, getLocalCollection, saveLocalCollection, subscribeMockCollection, cleanData } from '../services';
+import { getLocalCollection, saveLocalCollection, subscribeMockCollection, sanitizeClientUser } from '../services';
 import { UserProfile } from '../types';
-import { collection, query, where, getDocs, doc, getDoc, onSnapshot, setDoc, updateDoc } from 'firebase/firestore';
+import { doc, onSnapshot } from 'firebase/firestore';
 import { safeLocalStorage } from '../lib/safeLocalStorage';
+import { setAuthToken, clearAuthToken } from '../lib/authSession';
 
 interface AuthContextType {
   user: User | null;
   profile: UserProfile | null;
   loading: boolean;
+  adminNeedsSetup: boolean;
   signIn: () => Promise<void>;
-  signInWithCredentials: (username: string, password: string) => Promise<void>;
+  signInWithCredentials: (username: string, password: string, rememberMe?: boolean) => Promise<void>;
+  claimAdminPassword: (password: string) => Promise<void>;
   logout: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<User | null>(() => {
-    const persisted = safeLocalStorage.getItem('lake_app_user');
-    if (persisted) {
-      try {
-        return JSON.parse(persisted);
-      } catch (e) {
-        console.warn("Failed to parse initial user session", e);
-      }
-    }
-    return null;
-  });
+  const [user, setUser] = useState<User | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [adminNeedsSetup, setAdminNeedsSetup] = useState<boolean>(false);
+
+  // Purge any legacy insecure client-side session/password caches
+  useEffect(() => {
+    safeLocalStorage.removeItem('lake_password');
+    safeLocalStorage.removeItem('lake_app_user');
+    safeLocalStorage.removeItem('lake_app_profile');
+  }, []);
 
   // Apply default 120% font size or user custom size immediately
   useEffect(() => {
@@ -56,53 +59,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       }
       document.documentElement.style.fontSize = `${(targetSize / 100) * 16}px`;
-    } catch (e) {}
+    } catch {}
   }, [user?.uid]);
-
-  const [profile, setProfile] = useState<UserProfile | null>(() => {
-    const persistedProfile = safeLocalStorage.getItem('lake_app_profile');
-    if (persistedProfile) {
-      try {
-        return JSON.parse(persistedProfile);
-      } catch (e) {
-        console.warn("Failed to parse initial user profile", e);
-      }
-    }
-    const persistedUser = safeLocalStorage.getItem('lake_app_user');
-    if (persistedUser) {
-      try {
-        const u = JSON.parse(persistedUser);
-        if (u.email === 'snecaj@gmail.com' || u.uid === 'admin-id') {
-          return {
-            uid: u.uid || 'admin-id',
-            email: 'snecaj@gmail.com',
-            displayName: u.displayName || 'Stefano',
-            role: 'admin',
-            isActive: true,
-            assignedDaysOfWeek: [],
-            seasonalQuota: 0
-          };
-        }
-      } catch (e) {}
-    }
-    return null;
-  });
-
-  const [loading, setLoading] = useState<boolean>(() => {
-    const persistedUser = safeLocalStorage.getItem('lake_app_user');
-    return !persistedUser;
-  });
 
   // Synchronize profile in real-time when user is logged in
   useEffect(() => {
-    if (!user) return;
+    if (!user?.uid) return;
 
     if (!db) {
       const unsub = subscribeMockCollection('users', (list) => {
-        const found = list.find((u: any) => u.uid === user.uid || (user.email && (u.email === user.email || u.username === user.email)));
+        const found = list.find((u: any) =>
+          u.uid === user.uid || (user.email && (u.email === user.email || u.username === user.email))
+        );
         if (found) {
           setProfile(found);
-          safeLocalStorage.setItem('lake_app_profile', JSON.stringify(found));
         }
       });
       return () => unsub();
@@ -110,9 +80,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const userDocRef = doc(db, 'users', user.uid);
       const unsub = onSnapshot(userDocRef, (snap) => {
         if (snap.exists()) {
-          const freshData = { ...snap.data(), uid: snap.id } as UserProfile;
+          const freshData = sanitizeClientUser({ ...snap.data(), uid: snap.id });
           setProfile(freshData);
-          safeLocalStorage.setItem('lake_app_profile', JSON.stringify(freshData));
         }
       }, (err) => {
         console.warn("Firestore profile subscription error:", err);
@@ -121,116 +90,113 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [user?.uid, user?.email]);
 
+  // Boot session via server HttpOnly cookie (/api/auth/me) & Firebase Google Auth listener
   useEffect(() => {
     let mounted = true;
 
-    // Check local storage / background check
-    const persistedUser = safeLocalStorage.getItem('lake_app_user');
-    if (persistedUser) {
+    const bootstrapSession = async () => {
       try {
-        const userData = JSON.parse(persistedUser);
-        if (mounted) setUser(userData);
-
-        if (!db) {
-          const localUsers = getLocalCollection('users');
-          let found = localUsers.find((u: any) => u.uid === userData.uid || (userData.email && (u.email === userData.email || u.username === userData.email)));
-          
-          if (!found && (userData.uid === 'admin-id' || userData.email === 'snecaj@gmail.com')) {
-            found = {
-              uid: 'admin-id',
-              email: 'snecaj@gmail.com',
-              displayName: 'Stefano',
-              username: 'snecaj@gmail.com',
-              password: 'bledar_hila',
-              role: 'admin',
-              isActive: true,
-              assignedDaysOfWeek: [0, 3],
-              seasonalQuota: 500
-            };
-            localUsers.push(found);
-            saveLocalCollection('users', localUsers);
-          }
-
-          if (found && mounted) {
-            setProfile(found);
-            safeLocalStorage.setItem('lake_app_profile', JSON.stringify(found));
-          }
-          if (mounted) setLoading(false);
-        } else {
-          const docRef = doc(db, 'users', userData.uid);
-          getDoc(docRef).then(snap => {
-            if (mounted && snap.exists()) {
-              const pData = { ...snap.data(), uid: snap.id } as UserProfile;
-              setProfile(pData);
-              safeLocalStorage.setItem('lake_app_profile', JSON.stringify(pData));
-            } else if (mounted && (userData.uid === 'admin-id' || userData.email === 'snecaj@gmail.com')) {
-              const defaultAdmin: UserProfile = {
-                uid: userData.uid || 'admin-id',
-                email: 'snecaj@gmail.com',
-                displayName: 'Stefano',
-                username: 'snecaj@gmail.com',
-                password: 'bledar_hila',
-                role: 'admin',
-                isActive: true,
-                assignedDaysOfWeek: [],
-                seasonalQuota: 0
-              };
-              setProfile(defaultAdmin);
-              safeLocalStorage.setItem('lake_app_profile', JSON.stringify(defaultAdmin));
-            }
+        // 1. Check auth configuration / first-run admin setup state
+        try {
+          const statusRes = await fetch('/api/auth/status', { credentials: 'same-origin' });
+          if (statusRes.ok) {
+            const statusData = await statusRes.json();
             if (mounted) {
-              setLoading(false);
+              if (!db) {
+                const localUsers = getLocalCollection('users');
+                const adminDoc = localUsers.find((u: any) =>
+                  String(u.email || '').toLowerCase() === 'snecaj@gmail.com' || u.role === 'admin'
+                );
+                const hasLocalPass = Boolean(adminDoc && (adminDoc.passwordHash || adminDoc.password));
+                setAdminNeedsSetup(!hasLocalPass);
+              } else {
+                setAdminNeedsSetup(Boolean(statusData.adminNeedsSetup));
+              }
             }
-          }).catch(err => {
-            console.error("Error fetching persisted profile", err);
-            if (mounted) {
-              setLoading(false);
+          }
+        } catch {}
+
+        // 2. Restore active session seamlessly via HttpOnly cookie (unless explicitly logged out)
+        const explicitLogout = safeLocalStorage.getItem('lake_explicit_logout') === 'true';
+        if (!explicitLogout) {
+          try {
+            const meRes = await fetch('/api/auth/me', { credentials: 'same-origin' });
+            if (meRes.ok) {
+              const meData = await meRes.json();
+              if (mounted && meData?.token && meData?.user) {
+                setAuthToken(meData.token);
+                if (!db) {
+                  const localUsers = getLocalCollection('users');
+                  const matchedLocal = localUsers.find((u: any) => u.uid === meData.user.uid) || meData.user;
+                  const sanitized = sanitizeClientUser(matchedLocal);
+                  setUser({ uid: sanitized.uid, email: sanitized.email, displayName: sanitized.displayName } as User);
+                  setProfile(sanitized);
+                } else {
+                  setUser({
+                    uid: meData.user.uid,
+                    email: meData.user.email,
+                    displayName: meData.user.displayName
+                  } as User);
+                  setProfile(meData.user as UserProfile);
+                }
+                setLoading(false);
+                return;
+              }
             }
-          });
+          } catch {}
         }
-      } catch (e) {
-        console.error("Error parsing persisted user", e);
-        if (mounted) setLoading(false);
-      }
-    } else {
-      if (!auth && mounted) {
-        setLoading(false);
-      }
-    }
-
-    const unsubscribe = auth ? onAuthStateChanged(auth, async (firebaseUser) => {
-      if (!mounted) return;
-      
-      if (firebaseUser) {
-        setUser(firebaseUser);
-        const userProfile = await ensureUserProfile(firebaseUser);
-        
-        if (mounted) {
-          setProfile(userProfile);
-          safeLocalStorage.setItem('lake_app_user', JSON.stringify({ 
-            uid: firebaseUser.uid, 
-            email: firebaseUser.email,
-            displayName: firebaseUser.displayName,
-            photoURL: firebaseUser.photoURL
-          }));
-          safeLocalStorage.setItem('lake_app_profile', JSON.stringify(userProfile));
+      } finally {
+        if (mounted && !auth) {
           setLoading(false);
         }
-      } else {
-        const checkPersisted = safeLocalStorage.getItem('lake_app_user');
-        if (!checkPersisted) {
-          if (mounted) {
-            setUser(null);
-            setProfile(null);
-            setLoading(false);
-          }
-        } else {
-          if (mounted) {
-            setLoading(false);
-          }
-        }
       }
-    }) : () => {};
+    };
+
+    bootstrapSession();
+
+    const unsubscribe = auth
+      ? onAuthStateChanged(auth, async (firebaseUser) => {
+          if (!mounted) return;
+          if (firebaseUser) {
+            try {
+              const idToken = await firebaseUser.getIdToken();
+              const res = await fetch('/api/auth/firebase', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'same-origin',
+                body: JSON.stringify({ idToken })
+              });
+              const data = await res.json();
+              if (!mounted) return;
+
+              if (res.ok && data?.token && data?.user) {
+                setAuthToken(data.token);
+                setUser(firebaseUser);
+                setProfile(data.user);
+              } else {
+                clearAuthToken();
+                setUser(firebaseUser);
+                setProfile(data?.user || {
+                  uid: firebaseUser.uid,
+                  email: firebaseUser.email || '',
+                  displayName: firebaseUser.displayName || 'Utente',
+                  role: 'quotista',
+                  isActive: false,
+                  assignedDaysOfWeek: []
+                });
+              }
+            } catch (err) {
+              console.error("Firebase session verification error:", err);
+            } finally {
+              if (mounted) setLoading(false);
+            }
+          } else {
+            if (mounted) {
+              setLoading(false);
+            }
+          }
+        })
+      : () => {};
 
     return () => {
       mounted = false;
@@ -242,123 +208,155 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!auth) {
       throw new Error("Autenticazione Firebase non disponibile.");
     }
+    safeLocalStorage.removeItem('lake_explicit_logout');
     const provider = new GoogleAuthProvider();
     await signInWithPopup(auth, provider);
   };
 
-  const signInWithCredentials = async (usernameInput: string, passwordInput: string) => {
+  const signInWithCredentials = async (usernameInput: string, passwordInput: string, rememberMe = true) => {
     setLoading(true);
     safeLocalStorage.removeItem('lake_explicit_logout');
     try {
       const cleanUser = (usernameInput || '').trim().toLowerCase();
-      const cleanPass = (passwordInput || '').trim();
+      const rawPass = passwordInput || '';
 
-      if (!cleanUser || !cleanPass) {
+      if (!cleanUser || !rawPass.trim()) {
         throw new Error('Inserisci nome utente e password.');
       }
 
       if (!db) {
         const localUsers = getLocalCollection('users');
-        const found = localUsers.find((u: any) => 
-          ((u.username && u.username.trim().toLowerCase() === cleanUser) || 
-           (u.email && u.email.trim().toLowerCase() === cleanUser) ||
-           (u.displayName && u.displayName.trim().toLowerCase() === cleanUser))
+        const found = localUsers.find((u: any) =>
+          (u.username && u.username.trim().toLowerCase() === cleanUser) ||
+          (u.email && u.email.trim().toLowerCase() === cleanUser) ||
+          (u.displayName && u.displayName.trim().toLowerCase() === cleanUser)
         );
-
         if (!found) {
           throw new Error('Credenziali non valide: utente non trovato.');
         }
 
-        const isAdmin = found.email === 'snecaj@gmail.com' || found.role === 'admin' || cleanUser === 'snecaj@gmail.com';
-        const passMatches = found.password === passwordInput || 
-                            found.password === cleanPass || 
-                            (found.password && found.password.trim().toLowerCase() === cleanPass.toLowerCase()) ||
-                            (isAdmin && (cleanPass.toLowerCase() === 'bledar_hila' || cleanPass === 'admin'));
-
-        if (!passMatches) {
-          throw new Error('Password non corretta.');
+        const res = await fetch('/api/auth/local-login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            uid: found.uid,
+            email: found.email,
+            role: found.role,
+            isActive: found.isActive,
+            password: rawPass,
+            storedPasswordHash: found.passwordHash,
+            storedLegacyPassword: found.password,
+            rememberMe
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || 'Credenziali non valide.');
         }
 
-        if (isAdmin && found.password !== 'bledar_hila') {
-          found.password = 'bledar_hila';
-          found.isActive = true;
-          found.role = 'admin';
+        if (data.upgradedHash) {
+          found.passwordHash = data.upgradedHash;
+          found.password = '';
           saveLocalCollection('users', localUsers);
         }
 
-        if (!found.isActive && found.role !== 'admin') {
-          throw new Error('Account non ancora attivato dall\'amministratore.');
-        }
-
-        setUser({ uid: found.uid, email: found.email, displayName: found.displayName } as User);
-        setProfile(found);
-        safeLocalStorage.setItem('lake_app_user', JSON.stringify({ uid: found.uid, email: found.email, displayName: found.displayName }));
-        safeLocalStorage.setItem('lake_app_profile', JSON.stringify(found));
+        const sanitized = sanitizeClientUser(found);
+        setAuthToken(data.token);
+        setUser({ uid: sanitized.uid, email: sanitized.email, displayName: sanitized.displayName } as User);
+        setProfile(sanitized);
         return;
       }
 
-      // Firestore mode: find user by username, email or display name
-      const usersRef = collection(db, 'users');
-      const usersSnap = await getDocs(usersRef);
-      const allUsers = usersSnap.docs.map(doc => ({ ...doc.data(), uid: doc.id } as UserProfile));
-
-      const matchedUser = allUsers.find(u => 
-        (u.username && u.username.trim().toLowerCase() === cleanUser) ||
-        (u.email && u.email.trim().toLowerCase() === cleanUser) ||
-        (u.displayName && u.displayName.trim().toLowerCase() === cleanUser)
-      );
-
-      if (!matchedUser) {
-        throw new Error('Credenziali non valide: utente non trovato.');
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ username: usernameInput, password: rawPass, rememberMe })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Errore durante l\'accesso.');
       }
 
-      const isAdmin = matchedUser.email === 'snecaj@gmail.com' || matchedUser.role === 'admin' || cleanUser === 'snecaj@gmail.com';
-      const passMatches = matchedUser.password === passwordInput ||
-                          matchedUser.password === cleanPass ||
-                          (matchedUser.password && matchedUser.password.trim().toLowerCase() === cleanPass.toLowerCase()) ||
-                          (isAdmin && (cleanPass.toLowerCase() === 'bledar_hila' || cleanPass === 'admin'));
+      setAuthToken(data.token);
+      setUser({
+        uid: data.user.uid,
+        email: data.user.email,
+        displayName: data.user.displayName
+      } as User);
+      setProfile(data.user);
+      setAdminNeedsSetup(false);
+    } finally {
+      setLoading(false);
+    }
+  };
 
-      if (!passMatches) {
-        throw new Error('Password non corretta.');
+  const claimAdminPassword = async (passwordInput: string) => {
+    setLoading(true);
+    safeLocalStorage.removeItem('lake_explicit_logout');
+    try {
+      const res = await fetch('/api/auth/claim-admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ email: 'snecaj@gmail.com', password: passwordInput })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Impossibile configurare la password amministratore.');
       }
 
-      if (isAdmin && matchedUser.password !== 'bledar_hila') {
-        matchedUser.password = 'bledar_hila';
-        matchedUser.isActive = true;
-        matchedUser.role = 'admin';
-        try {
-          await updateDoc(doc(db, 'users', matchedUser.uid), cleanData({ password: 'bledar_hila', isActive: true, role: 'admin' }));
-        } catch (e) {
-          console.warn("Could not sync admin password in firestore:", e);
-        }
-      }
+      setAuthToken(data.token);
+      if (!db && data.passwordHash) {
+        const localUsers = getLocalCollection('users');
+        const idx = localUsers.findIndex((u: any) =>
+          String(u.email || '').toLowerCase() === 'snecaj@gmail.com' || u.role === 'admin'
+        );
+        const adminProfile = {
+          uid: idx !== -1 ? localUsers[idx].uid : 'admin-id',
+          email: 'snecaj@gmail.com',
+          username: 'snecaj@gmail.com',
+          displayName: idx !== -1 ? localUsers[idx].displayName : 'Stefano',
+          role: 'admin' as const,
+          isActive: true,
+          assignedDaysOfWeek: idx !== -1 ? (localUsers[idx].assignedDaysOfWeek || [0, 3]) : [0, 3],
+          seasonalQuota: idx !== -1 ? (localUsers[idx].seasonalQuota ?? 500) : 500,
+          passwordHash: data.passwordHash,
+          password: ''
+        };
+        if (idx !== -1) localUsers[idx] = adminProfile;
+        else localUsers.push(adminProfile);
+        saveLocalCollection('users', localUsers);
 
-      if (!matchedUser.isActive && matchedUser.role !== 'admin') {
-        throw new Error('Account non ancora attivato dall\'amministratore.');
+        const sanitized = sanitizeClientUser(adminProfile);
+        setUser({ uid: sanitized.uid, email: sanitized.email, displayName: sanitized.displayName } as User);
+        setProfile(sanitized);
+      } else if (data.user) {
+        setUser({
+          uid: data.user.uid,
+          email: data.user.email,
+          displayName: data.user.displayName
+        } as User);
+        setProfile(data.user);
       }
-
-      setUser({ uid: matchedUser.uid, email: matchedUser.email, displayName: matchedUser.displayName } as User);
-      setProfile(matchedUser);
-      safeLocalStorage.setItem('lake_app_user', JSON.stringify({
-        uid: matchedUser.uid,
-        email: matchedUser.email,
-        displayName: matchedUser.displayName
-      }));
-      safeLocalStorage.setItem('lake_app_profile', JSON.stringify(matchedUser));
-    } catch (error: any) {
-      console.error("Login Error:", error?.message || error);
-      throw error;
+      setAdminNeedsSetup(false);
     } finally {
       setLoading(false);
     }
   };
 
   const logout = async () => {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+    } catch {}
     if (auth) {
       try {
         await signOut(auth);
-      } catch (e) {}
+      } catch {}
     }
+    clearAuthToken();
+    safeLocalStorage.removeItem('lake_password');
     safeLocalStorage.removeItem('lake_app_user');
     safeLocalStorage.removeItem('lake_app_profile');
     safeLocalStorage.setItem('lake_explicit_logout', 'true');
@@ -366,12 +364,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setProfile(null);
   };
 
-  const finalProfile = profile && (profile.email === 'snecaj@gmail.com' || profile.uid === 'admin-id')
-    ? { ...profile, displayName: profile.displayName || 'Stefano' }
-    : profile;
+  const finalProfile =
+    profile && (profile.email === 'snecaj@gmail.com' || profile.uid === 'admin-id')
+      ? { ...profile, displayName: profile.displayName || 'Stefano' }
+      : profile;
 
   return (
-    <AuthContext.Provider value={{ user, profile: finalProfile, loading, signIn, signInWithCredentials, logout }}>
+    <AuthContext.Provider
+      value={{
+        user,
+        profile: finalProfile,
+        loading,
+        adminNeedsSetup,
+        signIn,
+        signInWithCredentials,
+        claimAdminPassword,
+        logout
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );

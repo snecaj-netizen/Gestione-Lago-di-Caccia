@@ -35,6 +35,14 @@ service cloud.firestore {
       return dateStr is string && dateStr.matches("^\\d{4}-\\d{2}-\\d{2}$");
     }
 
+    function isValidImageOrUrl(val) {
+      return val is string &&
+             (val == "" ||
+              val.matches("^https?://.+") ||
+              val.matches("^/[^/].*") ||
+              val.matches("^data:image/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$"));
+    }
+
     // ===============================================================
     // Collection Validations and Rules
     // ===============================================================
@@ -47,11 +55,15 @@ service cloud.firestore {
                data.role in ["admin", "socio", "quotista"] &&
                data.isActive is bool &&
                (!("email" in data) || (data.email is string && data.email.size() <= 200)) &&
-               (!("seasonalQuota" in data) || (data.seasonalQuota is number)) &&
+               (!("seasonalQuota" in data) || (data.seasonalQuota is number && data.seasonalQuota >= 0)) &&
                (!("assignedDaysOfWeek" in data) || (data.assignedDaysOfWeek is list && data.assignedDaysOfWeek.size() <= 7)) &&
                (!("username" in data) || (data.username is string && data.username.size() <= 100)) &&
                (!("password" in data) || (data.password is string && data.password.size() <= 100)) &&
-               (!("photoURL" in data) || (data.photoURL is string && data.photoURL.size() <= 500000)) &&
+               (!("passwordHash" in data) || (data.passwordHash is string && data.passwordHash.size() <= 300)) &&
+               (!("hasPassword" in data) || data.hasPassword is bool) &&
+               (!("birthDate" in data) || (data.birthDate is string && data.birthDate.size() <= 20)) &&
+               (!("fontSize" in data) || (data.fontSize is number && data.fontSize >= 70 && data.fontSize <= 200)) &&
+               (!("photoURL" in data) || (isValidImageOrUrl(data.photoURL) && data.photoURL.size() <= 500000)) &&
                (!("phone" in data) || (data.phone is string && data.phone.size() <= 30)) &&
                (!("emergencyContact" in data) || (data.emergencyContact is string && data.emergencyContact.size() <= 120));
       }
@@ -135,10 +147,12 @@ service cloud.firestore {
     // 6. Photos (Galleria fotografica)
     match /photos/{photoId} {
       function isValidPhoto(data) {
-        return data.url is string && data.url.size() <= 2500000 &&
+        return (("url" in data && isValidImageOrUrl(data.url) && data.url.size() <= 2500000) ||
+                ("images" in data && data.images is list && data.images.size() > 0 && data.images.size() <= 50)) &&
                data.userUid is string && data.userUid.size() <= 128 &&
                data.userName is string && data.userName.size() <= 120 &&
                (!("caption" in data) || (data.caption is string && data.caption.size() <= 1000)) &&
+               (!("albumCaption" in data) || (data.albumCaption is string && data.albumCaption.size() <= 1000)) &&
                (!("date" in data) || (data.date is string && data.date.size() <= 30));
       }
 
@@ -212,6 +226,7 @@ service cloud.firestore {
                data.ingredients is list && data.ingredients.size() <= 100 &&
                data.instructions is string && data.instructions.size() <= 15000 &&
                data.authorUid is string && data.authorUid.size() <= 128 &&
+               (!("imageUrl" in data) || (isValidImageOrUrl(data.imageUrl) && data.imageUrl.size() <= 2500000)) &&
                data.courseType in ["Antipasto", "Primo", "Secondo", "Altro"];
       }
 

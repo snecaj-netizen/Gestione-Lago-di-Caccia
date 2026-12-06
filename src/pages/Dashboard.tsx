@@ -83,7 +83,13 @@ export function Dashboard() {
   const [expandedQuotistaUid, setExpandedQuotistaUid] = useState<string | null>(null);
   const [expandedCategory, setExpandedCategory] = useState<string | null>(null);
 
+  const isPrivileged = profile?.role === 'admin' || profile?.role === 'socio';
+
   useEffect(() => {
+    if (!isPrivileged) {
+      setLoading(false);
+      return;
+    }
     const unsub1 = subscribeToTransactions(setTxs);
     const unsub2 = subscribeToHarvests(setHarvests);
     const unsub3 = subscribeToUsers(setUsers);
@@ -99,7 +105,7 @@ export function Dashboard() {
       unsub5();
       unsub6();
     };
-  }, []);
+  }, [isPrivileged]);
 
   const totalIncome = txs.filter(i => i.type === 'entrata').reduce((acc, i) => acc + i.amount, 0);
   const totalExpense = txs.filter(i => i.type === 'uscita').reduce((acc, i) => acc + i.amount, 0);
@@ -235,6 +241,16 @@ export function Dashboard() {
       balance: sIncome - sExpense
     };
   }).sort((a, b) => a.balance - b.balance);
+
+  if (!isPrivileged) {
+    return (
+      <div className="flex flex-col items-center justify-center p-10 text-center">
+        <AlertCircle size={64} className="text-rose-500 mb-4" />
+        <h1 className="text-2xl font-bold text-slate-900">Accesso Negato</h1>
+        <p className="text-slate-500">Sezione riservata ai Soci e all'Amministratore.</p>
+      </div>
+    );
+  }
 
   if (loading) return null;
 

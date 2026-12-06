@@ -181,7 +181,13 @@ export function Accounting() {
       .reduce((acc, t) => acc + t.amount, 0);
   };
 
+  const isPrivileged = profile?.role === 'admin' || profile?.role === 'socio';
+
   useEffect(() => {
+    if (!isPrivileged) {
+      setLoading(false);
+      return;
+    }
     const unsubTx = subscribeToTransactions((data) => {
       setItems(data);
       const uniqueCats = Array.from(new Set(data.map(i => i.category))).sort();
@@ -210,7 +216,7 @@ export function Accounting() {
       unsubSettings();
       unsubBudget();
     };
-  }, []);
+  }, [isPrivileged]);
 
   const totalIncome = items.filter(i => i.type === 'entrata').reduce((acc, i) => acc + i.amount, 0);
   const totalExpense = items.filter(i => i.type === 'uscita').reduce((acc, i) => acc + i.amount, 0);
@@ -529,6 +535,16 @@ export function Accounting() {
       alert("Errore durante il salvataggio: " + (err.message || "Errore sconosciuto"));
     }
   };
+
+  if (!isPrivileged) {
+    return (
+      <div className="flex flex-col items-center justify-center p-10 text-center">
+        <AlertTriangle size={64} className="text-rose-500 mb-4" />
+        <h1 className="text-2xl font-bold text-slate-900">Accesso Negato</h1>
+        <p className="text-slate-500">Sezione riservata ai Soci e all'Amministratore.</p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-8">

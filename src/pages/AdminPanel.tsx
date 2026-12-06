@@ -19,6 +19,7 @@ import {
 import { SPECIES_LIST } from './Harvests';
 import { cn } from '../lib/utils';
 import { motion, AnimatePresence } from 'motion/react';
+import { authFetch } from '../lib/authSession';
 
 const safeFormatDate = (dateStr: any, formatStr: string, options?: any) => {
   try {
@@ -183,6 +184,10 @@ export function AdminPanel() {
   };
 
   useEffect(() => {
+    if (currentUser?.role !== 'admin') {
+      setLoading(false);
+      return;
+    }
     const unsubUsers = subscribeToUsers(setUsers);
     const unsubSettings = subscribeToSettings((data) => {
       setSettings(data);
@@ -199,20 +204,20 @@ export function AdminPanel() {
       unsubHuntingTimes();
       unsubLimits();
     };
-  }, []);
+  }, [currentUser?.role]);
 
   const checkPdfStatus = async () => {
     try {
-      const response = await fetch(`/api/admin/check-regulation?t=${Date.now()}`);
+      const response = await authFetch(`/api/admin/check-regulation?t=${Date.now()}`);
       if (response && response.ok) {
         const data = await response.json();
         setPdfInfo(data);
       } else {
-        setPdfInfo({ exists: true, name: 'regulation.pdf', size: 1024 * 1024 * 1.5 });
+        setPdfInfo({ exists: false });
       }
     } catch (error) {
-      console.warn("Could not check PDF status via API, falling back:", error);
-      setPdfInfo({ exists: true, name: 'regulation.pdf', size: 1024 * 1024 * 1.5 });
+      console.warn("Could not check PDF status via API:", error);
+      setPdfInfo({ exists: false });
     }
   };
 
@@ -250,17 +255,32 @@ export function AdminPanel() {
   const handleAddUser = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newUser.displayName.trim() || !newUser.email.trim()) return;
-    await addUserManually({
+    const createdUid = await addUserManually({
       displayName: newUser.displayName.trim(),
       email: newUser.email.trim(),
       username: newUser.username?.trim() || newUser.email.trim(),
-      password: newUser.password?.trim() || '',
       birthDate: newUser.birthDate?.trim() || '',
       role: newUser.role,
       isActive: true,
       assignedDaysOfWeek: newUser.assignedDaysOfWeek || [],
       seasonalQuota: newUser.seasonalQuota ?? 0
     });
+    const rawPass = newUser.password?.trim();
+    if (rawPass && createdUid) {
+      try {
+        const pwRes = await authFetch('/api/auth/set-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ targetUid: createdUid, newPassword: rawPass })
+        });
+        const pwData = await pwRes.json().catch(() => ({}));
+        if (pwRes.ok && pwData?.passwordHash) {
+          await updateUserProfile(createdUid, { passwordHash: pwData.passwordHash, password: '' } as any);
+        }
+      } catch (pwErr) {
+        console.error('Errore impostazione password iniziale utente:', pwErr);
+      }
+    }
     setUserCreatedStatus('success');
     setTimeout(() => {
       setShowAddModal(false);
@@ -276,12 +296,23 @@ export function AdminPanel() {
       displayName: editingUser.displayName.trim(),
       email: editingUser.email.trim(),
       username: editingUser.username?.trim() || '',
-      password: editingUser.password?.trim() || '',
       birthDate: editingUser.birthDate?.trim() || '',
       role: editingUser.role,
       assignedDaysOfWeek: editingUser.assignedDaysOfWeek || [],
       seasonalQuota: editingUser.seasonalQuota ?? 0
     });
+    const rawPass = editingUser.password?.trim();
+    if (rawPass) {
+      const pwRes = await authFetch('/api/auth/set-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetUid: editingUser.uid, newPassword: rawPass })
+      });
+      const pwData = await pwRes.json().catch(() => ({}));
+      if (pwRes.ok && pwData?.passwordHash) {
+        await updateUserProfile(editingUser.uid, { passwordHash: pwData.passwordHash, password: '' } as any);
+      }
+    }
     setShowEditModal(false);
     setEditingUser(null);
   };
@@ -358,7 +389,7 @@ export function AdminPanel() {
     formData.append('pdf', file);
 
     try {
-      const response = await fetch('/api/admin/upload-regulation', {
+      const response = await authFetch('/api/admin/upload-regulation', {
         method: 'POST',
         body: formData,
       });
@@ -394,7 +425,7 @@ export function AdminPanel() {
     formData.append('logo', file);
 
     try {
-      const response = await fetch('/api/admin/upload-logo', {
+      const response = await authFetch('/api/admin/upload-logo', {
         method: 'POST',
         body: formData,
       });
@@ -419,7 +450,7 @@ export function AdminPanel() {
     setExtractingLimits(true);
     setExtractError(false);
     try {
-      const response = await fetch('/api/admin/extract-limits', { method: 'POST' });
+      const response = await authFetch('/api/admin/extract-limits', { method: 'POST' });
       const data = await response.json();
       
       if (!response.ok) {
@@ -474,7 +505,7 @@ export function AdminPanel() {
     setExtractingTimes(true);
     setExtractTimesError(false);
     try {
-      const response = await fetch('/api/admin/extract-hunting-times', {
+      const response = await authFetch('/api/admin/extract-hunting-times', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -927,7 +958,7 @@ export function AdminPanel() {
                       </button>
                       <button 
                          onClick={() => {
-                           setEditingUser(user);
+                           setEditingUser({ ...user, password: '' });
                            setShowEditModal(true);
                          }}
                          className="p-1 text-slate-300 hover:text-lake-green"
@@ -1137,7 +1168,7 @@ export function AdminPanel() {
                 <button 
                   onClick={async () => {
                     if (confirm('Sei sicuro di voler eliminare il regolamento attuale?')) {
-                      const res = await fetch('/api/admin/delete-regulation', { method: 'DELETE' });
+                      const res = await authFetch('/api/admin/delete-regulation', { method: 'DELETE' });
                       if (res.ok) checkPdfStatus();
                     }
                   }}
@@ -2366,12 +2397,13 @@ export function AdminPanel() {
                     />
                   </div>
                   <div className="space-y-2">
-                    <label className="text-[0.65rem] font-black text-slate-400 uppercase tracking-widest">Password</label>
+                    <label className="text-[0.65rem] font-black text-slate-400 uppercase tracking-widest">Nuova Password (opzionale)</label>
                     <input 
-                      type="text"
+                      type="password"
                       value={editingUser.password || ''}
                       onChange={(e) => setEditingUser({...editingUser, password: e.target.value})}
                       className="w-full bg-off-white border border-slate-200 rounded px-4 py-3 text-sm font-bold text-slate-900 outline-none focus:border-lake-green"
+                      placeholder="Lascia vuoto per mantenere attuale"
                     />
                   </div>
                 </div>

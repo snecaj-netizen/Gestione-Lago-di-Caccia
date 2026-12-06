@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { WeatherData, HourlyForecast } from '../types';
+import { authFetch } from '../lib/authSession';
 
 const getWindDirection = (degree: number): string => {
   const directions = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
@@ -37,8 +38,8 @@ export function useWeather(lat?: number, lon?: number) {
     const fetchWeather = async () => {
       setLoading(true);
       try {
-        const response = await fetch(
-          `/api/weather?latitude=${lat}&longitude=${lon}`
+        const response = await authFetch(
+          `/api/weather?latitude=${encodeURIComponent(String(lat))}&longitude=${encodeURIComponent(String(lon))}`
         );
         
         if (!response.ok) {

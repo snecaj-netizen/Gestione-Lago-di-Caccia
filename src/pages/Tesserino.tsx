@@ -28,6 +28,7 @@ import {
   getLocalCollection
 } from '../services';
 import { TesserinoEntry, HuntingLimit, canonicalizeSpecies } from '../types';
+import { useAuth } from '../contexts/AuthContext';
 import { format, parseISO, compareDesc } from 'date-fns';
 import { it } from 'date-fns/locale';
 
@@ -50,6 +51,7 @@ const FALLBACK_HUNTING_SPECIES = [
 ];
 
 export function Tesserino() {
+  const { profile } = useAuth();
   const [entries, setEntries] = useState<TesserinoEntry[]>(() => {
     try {
       const local = getLocalCollection('tesserino_entries');
@@ -193,6 +195,10 @@ export function Tesserino() {
   };
 
   useEffect(() => {
+    if (profile?.role !== 'admin') {
+      setLoading(false);
+      return;
+    }
     const unsubEntries = subscribeToTesserinoEntries((data) => {
       setEntries(data);
       setLoading(false);
@@ -210,7 +216,7 @@ export function Tesserino() {
       unsubEntries();
       unsubLimits();
     };
-  }, []);
+  }, [profile?.role]);
 
   // Automatically adjust the Date field in real-time if invalid for the selected specie
   useEffect(() => {
@@ -489,6 +495,16 @@ export function Tesserino() {
   const enteredCount = count ? (parseInt(count, 10) || 0) : 0;
   const projectedDaily = activeDailyTotal + (enteredCount > 0 ? enteredCount : 0);
   const projectedSeasonal = activeSeasonalTotal + (enteredCount > 0 ? enteredCount : 0);
+
+  if (profile?.role !== 'admin') {
+    return (
+      <div className="flex flex-col items-center justify-center p-10 text-center">
+        <ShieldAlert size={64} className="text-rose-500 mb-4" />
+        <h1 className="text-2xl font-bold text-slate-900">Accesso Negato</h1>
+        <p className="text-slate-500">Solo l'amministratore può accedere al Tesserino Venatorio.</p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-8 animate-in fade-in duration-300">

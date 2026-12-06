@@ -115,7 +115,6 @@ if (typeof window !== 'undefined') {
         uid: 'admin-id',
         email: adminEmail,
         username: adminEmail,
-        password: 'admin',
         displayName: 'Stefano',
         role: 'admin',
         isActive: true,
@@ -137,7 +136,6 @@ if (typeof window !== 'undefined') {
         uid: 'socio-1',
         email: 'socio1@caccia.it',
         username: 'socio1',
-        password: 'password123',
         displayName: 'Marco Rossi',
         role: 'socio',
         isActive: true,
@@ -148,7 +146,6 @@ if (typeof window !== 'undefined') {
         uid: 'socio-2',
         email: 'socio2@caccia.it',
         username: 'socio2',
-        password: 'password123',
         displayName: 'Andrea Bianchi',
         role: 'quotista',
         isActive: true,
@@ -159,7 +156,6 @@ if (typeof window !== 'undefined') {
         uid: 'socio-3',
         email: 'socio3@caccia.it',
         username: 'socio3',
-        password: 'password123',
         displayName: 'Luca Verdi',
         role: 'socio',
         isActive: true,
@@ -614,6 +610,14 @@ export const updateSettings = async (updates: Partial<LakeSettings>) => {
   }
 };
 
+export const sanitizeClientUser = (u: any): UserProfile => {
+  const { password: _pw, passwordHash: _ph, ...rest } = u || {};
+  return {
+    ...rest,
+    hasPassword: Boolean((u?.passwordHash && String(u.passwordHash).length > 0) || (u?.password && String(u.password).length > 0))
+  } as UserProfile;
+};
+
 // Auth & User Profile
 export const ensureUserProfile = async (user: any): Promise<UserProfile> => {
   if (!db) {
@@ -625,7 +629,6 @@ export const ensureUserProfile = async (user: any): Promise<UserProfile> => {
         uid: user.uid,
         email: user.email || '',
         username: isAdmin ? 'snecaj@gmail.com' : (user.email || ''),
-        password: isAdmin ? 'bledar_hila' : '',
         displayName: user.displayName || (isAdmin ? 'Stefano' : 'Utente'),
         role: isAdmin ? 'admin' : 'quotista',
         isActive: isAdmin,
@@ -634,44 +637,38 @@ export const ensureUserProfile = async (user: any): Promise<UserProfile> => {
       };
       list.push(found);
       saveLocalCollection('users', list);
-    } else {
-      if (isAdmin) {
-        let changed = false;
-        if (!found.isActive) { found.isActive = true; changed = true; }
-        if (found.role !== 'admin') { found.role = 'admin'; changed = true; }
-        if (!found.username) { found.username = 'snecaj@gmail.com'; changed = true; }
-        if (!found.password) { found.password = 'bledar_hila'; changed = true; }
-        if (changed) {
-          saveLocalCollection('users', list);
-        }
+    } else if (isAdmin) {
+      let changed = false;
+      if (!found.isActive) { found.isActive = true; changed = true; }
+      if (found.role !== 'admin') { found.role = 'admin'; changed = true; }
+      if (!found.username) { found.username = 'snecaj@gmail.com'; changed = true; }
+      if (changed) {
+        saveLocalCollection('users', list);
       }
     }
-    return found as UserProfile;
+    return sanitizeClientUser(found);
   }
   const userDocRef = doc(db, 'users', user.uid);
   try {
     const userDoc = await getDoc(userDocRef);
     if (!userDoc.exists()) {
-      // Stefano is Admin by default
       const isAdmin = user.email === 'snecaj@gmail.com';
       const newProfile: UserProfile = {
         uid: user.uid,
         email: user.email || '',
         username: isAdmin ? 'snecaj@gmail.com' : (user.email || ''),
-        password: isAdmin ? 'bledar_hila' : '',
         displayName: user.displayName || (isAdmin ? 'Stefano' : 'Utente'),
-        role: isAdmin ? 'admin' : 'quotista', // Default to quotista, admin must approve
-        isActive: isAdmin, // Stefano is active, others wait for approval
+        role: isAdmin ? 'admin' : 'quotista',
+        isActive: isAdmin,
         assignedDaysOfWeek: [],
         seasonalQuota: 0
       };
       await setDoc(userDocRef, cleanData(newProfile));
-      return newProfile;
+      return sanitizeClientUser(newProfile);
     }
     
     let data = userDoc.data() as UserProfile;
     
-    // Safety check: ensure Stefano is ALWAYS admin and active if he signs in
     if (data.email === 'snecaj@gmail.com') {
       let needsUpdate = false;
       const updates: any = {};
@@ -679,7 +676,6 @@ export const ensureUserProfile = async (user: any): Promise<UserProfile> => {
       if (!data.isActive) { updates.isActive = true; needsUpdate = true; }
       if (data.role !== 'admin') { updates.role = 'admin'; needsUpdate = true; }
       if (!data.username) { updates.username = 'snecaj@gmail.com'; needsUpdate = true; }
-      if (!data.password) { updates.password = 'bledar_hila'; needsUpdate = true; }
 
       if (needsUpdate) {
         await updateDoc(userDocRef, cleanData(updates));
@@ -687,7 +683,7 @@ export const ensureUserProfile = async (user: any): Promise<UserProfile> => {
       }
     }
     
-    return data;
+    return sanitizeClientUser({ ...data, uid: user.uid });
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, `users/${user.uid}`);
     throw error;
@@ -697,13 +693,15 @@ export const ensureUserProfile = async (user: any): Promise<UserProfile> => {
 export const subscribeToUsers = (callback: (users: UserProfile[]) => void) => {
   if (!db) {
     return subscribeMockCollection('users', (list) => {
-      const sorted = [...list].sort((a, b) => (a.email || '').localeCompare(b.email || ''));
+      const sorted = [...list]
+        .sort((a, b) => (a.email || '').localeCompare(b.email || ''))
+        .map(sanitizeClientUser);
       callback(sorted);
     });
   }
   const q = query(collection(db, 'users'), orderBy('email'));
   return onSnapshot(q, (snapshot) => {
-    const users = snapshot.docs.map(doc => ({ ...doc.data(), uid: doc.id } as UserProfile));
+    const users = snapshot.docs.map(doc => sanitizeClientUser({ ...doc.data(), uid: doc.id }));
     callback(users);
   }, (error) => handleFirestoreError(error, OperationType.LIST, 'users'));
 };
@@ -720,22 +718,25 @@ export const updateUserProfile = async (uid: string, updates: Partial<UserProfil
   }
 };
 
-export const addUserManually = async (user: Omit<UserProfile, 'uid'>) => {
+export const addUserManually = async (user: Omit<UserProfile, 'uid'>): Promise<string> => {
+  const { password: _pw, ...safeUser } = user as any;
   if (!db) {
     const uid = Math.random().toString(36).substring(2, 11);
-    addLocalDoc('users', { ...user, uid, isActive: true });
-    return;
+    addLocalDoc('users', { ...safeUser, uid, isActive: true });
+    return uid;
   }
   try {
     const usersRef = collection(db, 'users');
-    const newDocRef = doc(usersRef); // Generate a ID first
+    const newDocRef = doc(usersRef);
     await setDoc(newDocRef, cleanData({
-      ...user,
-      uid: newDocRef.id, // Include UID in initial creation
+      ...safeUser,
+      uid: newDocRef.id,
       isActive: true
     }));
+    return newDocRef.id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, 'users');
+    throw error;
   }
 };
 
@@ -752,95 +753,8 @@ export const deleteUser = async (uid: string) => {
 };
 
 export const seedUsers = async () => {
-  const adminEmail = 'snecaj@gmail.com';
-  if (!db) {
-    let list = getLocalCollection('users');
-    const idx = list.findIndex(u => (u.email && u.email.toLowerCase() === adminEmail) || (u.username && u.username.toLowerCase() === adminEmail));
-    if (idx === -1) {
-      list.push({
-        uid: 'admin-id',
-        email: adminEmail,
-        username: adminEmail,
-        password: 'bledar_hila',
-        displayName: 'Stefano',
-        role: 'admin',
-        isActive: true,
-        assignedDaysOfWeek: [0, 3],
-        seasonalQuota: 500
-      });
-    } else {
-      const u = list[idx];
-      let changed = false;
-      if (!u.isActive) { u.isActive = true; changed = true; }
-      if (u.role !== 'admin') { u.role = 'admin'; changed = true; }
-      if (u.password !== 'bledar_hila') { u.password = 'bledar_hila'; changed = true; }
-      if (!u.displayName) { u.displayName = 'Stefano'; changed = true; }
-      if (!u.assignedDaysOfWeek || u.assignedDaysOfWeek.length === 0) { u.assignedDaysOfWeek = [0, 3]; changed = true; }
-      if (changed) {
-        list[idx] = u;
-      }
-    }
-    saveLocalCollection('users', list);
-    console.log("Users seeded successfully (local)");
-    return;
-  }
-  try {
-    const usersRef = collection(db, 'users');
-
-    // Clean up test users from Firestore if any exist
-    try {
-      const testUsernames = ['mario.rossi', 'luigi.verdi'];
-      for (const tUser of testUsernames) {
-        const qTest = query(usersRef, where('username', '==', tUser));
-        const testSnap = await getDocs(qTest);
-        for (const docItem of testSnap.docs) {
-          await deleteDoc(doc(db, 'users', docItem.id));
-        }
-      }
-    } catch (cleanErr) {
-      console.warn("Could not clean test users from Firestore:", cleanErr);
-    }
-
-    // Check if admin exists
-    const usersSnap = await getDocs(usersRef);
-    const adminDoc = usersSnap.docs.find(d => {
-      const data = d.data();
-      return (data.email && data.email.toLowerCase() === adminEmail) || 
-             (data.username && data.username.toLowerCase() === adminEmail) ||
-             d.id === 'admin-id';
-    });
-
-    if (!adminDoc) {
-      const newAdminRef = doc(usersRef);
-      await setDoc(newAdminRef, cleanData({
-        uid: newAdminRef.id,
-        email: adminEmail,
-        username: adminEmail,
-        password: 'bledar_hila',
-        displayName: 'Stefano',
-        role: 'admin',
-        isActive: true,
-        assignedDaysOfWeek: [],
-        seasonalQuota: 0
-      }));
-    } else {
-      // Ensure admin has correct active, role, and password status
-      const data = adminDoc.data();
-      let needsUpdate = false;
-      const updates: any = {};
-      if (!data.isActive) { updates.isActive = true; needsUpdate = true; }
-      if (data.role !== 'admin') { updates.role = 'admin'; needsUpdate = true; }
-      if (data.password !== 'bledar_hila') { updates.password = 'bledar_hila'; needsUpdate = true; }
-      if (!data.displayName) { updates.displayName = 'Stefano'; needsUpdate = true; }
-      if (needsUpdate) {
-        await updateDoc(doc(db, 'users', adminDoc.id), cleanData(updates));
-      }
-    }
-
-    console.log("Users seeded successfully");
-  } catch (error) {
-    console.error("Seeding error:", error);
-  }
+  // User provisioning and password migration are handled server-side without hardcoded passwords.
+  return;
 };
 
 // Hunting Days
@@ -2016,6 +1930,9 @@ export const fetchAllDatabaseData = async (userEmail?: string): Promise<AppBacku
       }
     } else {
       items = getLocalCollection(colName);
+    }
+    if (colName === 'users') {
+      items = items.map(({ password: _pw, ...rest }) => rest);
     }
     resultData[colName] = items;
     counts[colName] = items.length;

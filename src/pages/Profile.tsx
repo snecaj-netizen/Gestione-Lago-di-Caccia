@@ -11,6 +11,7 @@ import { Transaction, UserProfile, LakeSettings } from '../types';
 import { User, Mail, Shield, CheckCircle2, AlertCircle, Lock, Wallet, Target, TrendingUp, Eye, EyeOff, Cake, Calendar, ZoomIn, ZoomOut, RotateCcw, Save, Users as UsersIcon } from 'lucide-react';
 import { cn, formatUserName } from '../lib/utils';
 import { safeLocalStorage } from '../lib/safeLocalStorage';
+import { authFetch } from '../lib/authSession';
 
 export function Profile() {
   const { profile, user } = useAuth();
@@ -46,7 +47,7 @@ export function Profile() {
   const [displayName, setDisplayName] = useState(targetUser?.displayName || '');
   const [email, setEmail] = useState(targetUser?.email || '');
   const [username, setUsername] = useState(targetUser?.username || '');
-  const [password, setPassword] = useState(targetUser?.password || '');
+  const [password, setPassword] = useState('');
   const [birthDate, setBirthDate] = useState(targetUser?.birthDate || '');
   const [seasonalQuota, setSeasonalQuota] = useState<number>(targetUser?.seasonalQuota || 0);
   const [showPassword, setShowPassword] = useState(false);
@@ -115,7 +116,7 @@ export function Profile() {
       setDisplayName(targetUser.displayName || '');
       setEmail(targetUser.email || '');
       setUsername(targetUser.username || '');
-      setPassword(targetUser.password || '');
+      setPassword('');
       setBirthDate(targetUser.birthDate || '');
       setSeasonalQuota(targetUser.seasonalQuota || 0);
     }
@@ -139,7 +140,7 @@ export function Profile() {
   }, [targetUser, transactions]);
 
   const handleSaveQuotaDirect = async (overrideVal?: number) => {
-    if (!targetUser) return;
+    if (!isPrivileged || !targetUser) return;
     const quotaVal = typeof overrideVal === 'number' ? overrideVal : (Number(seasonalQuota) || 0);
     setQuotaSaving(true);
     try {
@@ -159,6 +160,7 @@ export function Profile() {
   const handleUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!targetUser || !displayName.trim()) return;
+    if (targetUser.uid !== profile?.uid && !isPrivileged) return;
     
     setStatus('saving');
     try {
@@ -166,7 +168,6 @@ export function Profile() {
         displayName: displayName.trim(),
         email: email.trim(),
         username: username.trim(),
-        password: password,
         birthDate: birthDate.trim()
       };
 
@@ -176,10 +177,34 @@ export function Profile() {
 
       await updateUserProfile(targetUser.uid, updates);
 
-      // Update remembered credentials if active and editing own account
-      if (targetUser.uid === profile?.uid && safeLocalStorage.getItem('lake_remember_me') === 'true') {
-        if (username.trim()) safeLocalStorage.setItem('lake_username', username.trim());
-        if (password) safeLocalStorage.setItem('lake_password', password);
+      if (password.trim()) {
+        const pwRes = await authFetch('/api/auth/set-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            targetUid: targetUser.uid,
+            newPassword: password.trim()
+          })
+        });
+        const pwData = await pwRes.json().catch(() => ({}));
+        if (!pwRes.ok) {
+          throw new Error(pwData?.error || 'Errore aggiornamento password');
+        }
+        if (pwData?.passwordHash) {
+          await updateUserProfile(targetUser.uid, {
+            passwordHash: pwData.passwordHash,
+            password: ''
+          } as any);
+        }
+        setPassword('');
+      }
+
+      // Update remembered username if active and editing own account (never store password)
+      if (targetUser.uid === profile?.uid) {
+        safeLocalStorage.removeItem('lake_password');
+        if (safeLocalStorage.getItem('lake_remember_me') === 'true' && username.trim()) {
+          safeLocalStorage.setItem('lake_username', username.trim());
+        }
       }
 
       setStatus('success');
@@ -451,7 +476,7 @@ export function Profile() {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   className="w-full bg-off-white border border-slate-200 rounded px-3 py-2 pr-10 text-sm font-semibold text-slate-900 outline-none focus:border-lake-green transition-all"
-                  placeholder="La tua password"
+                  placeholder="Nuova password (lascia vuoto per mantenere)"
                 />
                 <button
                   type="button"
@@ -462,7 +487,7 @@ export function Profile() {
                   {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                 </button>
               </div>
-              <p className="text-[9px] text-slate-400 font-medium">Usa una password sicura.</p>
+              <p className="text-[9px] text-slate-400 font-medium">Compila solo se desideri cambiare la password.</p>
             </div>
 
             <div className="space-y-1.5 md:col-span-2">

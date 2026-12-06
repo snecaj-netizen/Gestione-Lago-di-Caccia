@@ -34,6 +34,7 @@ import { cn, formatUserName } from '../lib/utils';
 import { Link, useLocation } from 'react-router-dom';
 import { useWeather } from '../hooks/useWeather';
 import { BirthdayBanner } from '../components/BirthdayBanner';
+import { authFetch } from '../lib/authSession';
 
 const normalizeDateStr = (d: any): string => {
   if (!d) return '';
@@ -114,7 +115,7 @@ function DuckHuntAI({ latitude, longitude }: { latitude?: number, longitude?: nu
             condition: d.condition
           }));
           
-          const response = await fetch('/api/ai/hunt-prediction', {
+          const response = await authFetch('/api/ai/hunt-prediction', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ weatherSummary: summary })
@@ -373,15 +374,27 @@ export function HuntingCalendar() {
   const handleDownload = async (e: React.MouseEvent<HTMLAnchorElement>) => {
     e.preventDefault();
     try {
-      const res = await fetch("/api/admin/check-regulation");
+      const res = await authFetch(`/api/admin/check-regulation?t=${Date.now()}`);
       const data = await res.json();
-      if (data && data.exists) {
-        window.location.href = "/api/regulation/download";
+      if (res.ok && data && data.exists) {
+        const pdfRes = await authFetch('/api/regulation/download');
+        if (!pdfRes.ok) {
+          throw new Error('Download non autorizzato o file non disponibile');
+        }
+        const blob = await pdfRes.blob();
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'regulation.pdf';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
       } else {
         alert("Il calendario venatorio PDF non è stato ancora caricato dall'amministratore nel Pannello di Controllo.");
       }
     } catch (err) {
-      alert("Errore durante la verifica del file.");
+      alert("Errore durante il download del file.");
     }
   };
 
@@ -808,9 +821,8 @@ export function HuntingCalendar() {
         </div>
         <div className="flex flex-col items-end gap-2">
           <a 
-            href="/api/regulation/download"
+            href="#regulation-download"
             onClick={handleDownload}
-            download="regulation.pdf"
             className="text-[0.7rem] bg-white px-4 py-2 rounded-lg border border-slate-200 font-bold text-slate-gray shadow-sm hover:border-lake-green hover:text-lake-green transition-all flex items-center gap-2 group whitespace-nowrap cursor-pointer"
           >
             <FileText size={14} className="text-slate-400 group-hover:text-lake-green transition-colors" />

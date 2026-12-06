@@ -56,7 +56,7 @@ import { format } from 'date-fns';
 import { db } from './firebase';
 import { collection, query, where, orderBy, limit, onSnapshot, getDocs } from 'firebase/firestore';
 import { Notification as AppNotification } from './types';
-import { seedUsers, createNotification, checkAndSendBirthdayNotifications } from './services';
+import { createNotification, checkAndSendBirthdayNotifications } from './services';
 
 function Sidebar({ 
   isOpen, 
@@ -289,7 +289,7 @@ function Sidebar({
 }
 
 function Login() {
-  const { signInWithCredentials, user, profile } = useAuth();
+  const { signInWithCredentials, user, profile, adminNeedsSetup, claimAdminPassword } = useAuth();
   const navigate = useNavigate();
   const [rememberMe, setRememberMe] = React.useState(() => {
     return safeLocalStorage.getItem('lake_remember_me') !== 'false';
@@ -297,9 +297,8 @@ function Login() {
   const [username, setUsername] = React.useState(() => {
     return safeLocalStorage.getItem('lake_username') || '';
   });
-  const [password, setPassword] = React.useState(() => {
-    return safeLocalStorage.getItem('lake_password') || '';
-  });
+  const [password, setPassword] = React.useState('');
+  const [setupConfirmPassword, setSetupConfirmPassword] = React.useState('');
   const [showPassword, setShowPassword] = React.useState(false);
   const [error, setError] = React.useState('');
   const [isSubmitting, setIsSubmitting] = React.useState(false);
@@ -310,40 +309,16 @@ function Login() {
     (window.matchMedia('(display-mode: standalone)').matches || (window.navigator as any).standalone === true);
 
   React.useEffect(() => {
-    if (user && (profile?.isActive || profile?.role === 'admin' || user.email === 'snecaj@gmail.com')) {
+    safeLocalStorage.removeItem('lake_password');
+  }, []);
+
+  React.useEffect(() => {
+    if (user && profile && (profile.isActive || profile.role === 'admin')) {
       navigate('/', { replace: true });
     }
   }, [user, profile, navigate]);
 
   React.useEffect(() => {
-    const isExplicitLogout = safeLocalStorage.getItem('lake_explicit_logout') === 'true';
-    const isRemembered = safeLocalStorage.getItem('lake_remember_me') !== 'false';
-    const savedUser = safeLocalStorage.getItem('lake_username');
-    const savedPass = safeLocalStorage.getItem('lake_password');
-
-    if (isRemembered && savedUser && savedPass && !user && !isSubmitting && !isExplicitLogout) {
-      const performAutoLogin = async () => {
-        setIsSubmitting(true);
-        try {
-          await signInWithCredentials(savedUser, savedPass);
-          navigate('/', { replace: true });
-        } catch (err: any) {
-          console.warn("Auto-login failed:", err);
-          safeLocalStorage.removeItem('lake_remember_me');
-          safeLocalStorage.removeItem('lake_username');
-          safeLocalStorage.removeItem('lake_password');
-          setError(err?.message || 'Credenziali non valide o sessione scaduta.');
-        } finally {
-          setIsSubmitting(false);
-        }
-      };
-      performAutoLogin();
-    }
-  }, []);
-
-  React.useEffect(() => {
-    seedUsers();
-    
     // Debug PWA status
     try {
       const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
@@ -363,7 +338,6 @@ function Login() {
       console.log('PWA: beforeinstallprompt event fired!');
       e.preventDefault();
       setDeferredPrompt(e);
-      // Let the user know the prompt is ready (internally)
     };
     
     window.addEventListener('beforeinstallprompt', handler);
@@ -390,20 +364,44 @@ function Login() {
     }
   };
 
+  const handleAdminSetupSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    if (password.trim().length < 6) {
+      setError('La password deve contenere almeno 6 caratteri.');
+      return;
+    }
+    if (password !== setupConfirmPassword) {
+      setError('Le password non corrispondono.');
+      return;
+    }
+    setIsSubmitting(true);
+    try {
+      await claimAdminPassword(password);
+      safeLocalStorage.setItem('lake_remember_me', 'true');
+      safeLocalStorage.setItem('lake_username', 'snecaj@gmail.com');
+      safeLocalStorage.removeItem('lake_password');
+      navigate('/', { replace: true });
+    } catch (err: any) {
+      setError(err.message || 'Errore durante la configurazione iniziale');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setIsSubmitting(true);
     try {
-      await signInWithCredentials(username, password);
+      await signInWithCredentials(username, password, rememberMe);
+      safeLocalStorage.removeItem('lake_password');
       if (rememberMe) {
         safeLocalStorage.setItem('lake_remember_me', 'true');
         safeLocalStorage.setItem('lake_username', username);
-        safeLocalStorage.setItem('lake_password', password);
       } else {
         safeLocalStorage.removeItem('lake_remember_me');
         safeLocalStorage.removeItem('lake_username');
-        safeLocalStorage.removeItem('lake_password');
       }
       navigate('/', { replace: true });
     } catch (err: any) {
@@ -438,6 +436,50 @@ function Login() {
         <h1 className="text-2xl sm:text-3xl font-serif text-lake-green mb-2 sm:mb-4">Gestione Lago</h1>
         <p className="text-slate-gray mb-8 sm:mb-10 font-medium text-sm">Portale riservato ai soci e quotisti</p>
         
+        {adminNeedsSetup ? (
+          <form onSubmit={handleAdminSetupSubmit} className="space-y-4 text-left">
+            <div className="p-3 bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold rounded">
+              Configurazione iniziale Amministratore (snecaj@gmail.com): imposta una password personale per attivare l'accesso protetto.
+            </div>
+            {error && (
+              <div className="p-3 bg-rose-50 border border-rose-100 text-rose-600 text-xs font-bold rounded uppercase flex items-center gap-2">
+                <Lock size={14} /> {error}
+              </div>
+            )}
+            <div className="space-y-2">
+              <label className="text-[0.65rem] font-black text-slate-400 uppercase tracking-widest">Nuova Password Admin</label>
+              <input
+                type={showPassword ? "text" : "password"}
+                required
+                minLength={6}
+                autoFocus
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="w-full bg-off-white border border-slate-200 rounded px-4 py-4 text-sm font-bold text-slate-900 outline-none focus:border-lake-green transition-all shadow-inner"
+                placeholder="Minimo 6 caratteri"
+              />
+            </div>
+            <div className="space-y-2">
+              <label className="text-[0.65rem] font-black text-slate-400 uppercase tracking-widest">Conferma Password</label>
+              <input
+                type={showPassword ? "text" : "password"}
+                required
+                minLength={6}
+                value={setupConfirmPassword}
+                onChange={(e) => setSetupConfirmPassword(e.target.value)}
+                className="w-full bg-off-white border border-slate-200 rounded px-4 py-4 text-sm font-bold text-slate-900 outline-none focus:border-lake-green transition-all shadow-inner"
+                placeholder="Ripeti password"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="w-full bg-lake-green text-white font-bold py-4 px-6 rounded-lg transition-all shadow-lg active:scale-95 disabled:opacity-50 mt-4 uppercase text-xs tracking-widest hover:bg-lake-green/90 cursor-pointer"
+            >
+              {isSubmitting ? 'Configurazione...' : 'Attiva Account Amministratore'}
+            </button>
+          </form>
+        ) : (
         <form onSubmit={handleSubmit} className="space-y-4 text-left">
           {error && (
             <div className="p-3 bg-rose-50 border border-rose-100 text-rose-600 text-xs font-bold rounded uppercase flex items-center gap-2">
@@ -488,7 +530,7 @@ function Login() {
               className="h-4 w-4 text-lake-green border-slate-300 rounded focus:ring-lake-green focus:ring-offset-0 cursor-pointer accent-lake-green"
             />
             <label htmlFor="rememberMe" className="ml-2 block text-xs font-bold text-slate-500 uppercase tracking-wider cursor-pointer select-none">
-              Ricorda credenziali
+              Resta connesso
             </label>
           </div>
 
@@ -500,6 +542,7 @@ function Login() {
             {isSubmitting ? 'Accesso in corso...' : 'Accedi al Portale'}
           </button>
         </form>
+        )}
 
         {!isStandalone && (
           <div className="mt-8 pt-6 border-t border-slate-100 animate-in fade-in slide-in-from-bottom-4 duration-500">
@@ -527,7 +570,7 @@ function Login() {
 }
 
 function PrivateRoute({ children, allowPending = false }: { children: React.ReactElement, allowPending?: boolean }) {
-  const { user, profile, loading } = useAuth();
+  const { user, profile, loading, logout } = useAuth();
   
   if (loading) return (
     <div className="min-h-screen bg-slate-950 flex items-center justify-center">
@@ -537,7 +580,7 @@ function PrivateRoute({ children, allowPending = false }: { children: React.Reac
   
   if (!user) return <Login />;
 
-  if (user?.email === 'snecaj@gmail.com' || profile?.role === 'admin') return children;
+  if (profile?.role === 'admin') return children;
 
   if (!profile?.isActive && !allowPending) {
     return (
@@ -556,8 +599,8 @@ function PrivateRoute({ children, allowPending = false }: { children: React.Reac
               Controlla Stato
             </button>
             <button 
-              onClick={() => {
-                safeLocalStorage.removeItem('lake_app_user');
+              onClick={async () => {
+                await logout();
                 window.location.href = '/login';
               }}
               className="w-full py-4 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl font-bold transition-all shadow-sm active:scale-95 text-xs uppercase tracking-widest border border-slate-700"
@@ -945,9 +988,11 @@ function MainLayout() {
                   <Route path="/galleria" element={<Gallery />} />
                   <Route path="/ricette" element={<Recipes />} />
                   {profile?.role === 'admin' && (
-                    <Route path="/tesserino" element={<Tesserino />} />
+                    <>
+                      <Route path="/tesserino" element={<Tesserino />} />
+                      <Route path="/admin" element={<AdminPanel />} />
+                    </>
                   )}
-                  <Route path="/admin" element={<AdminPanel />} />
                   <Route path="/profilo" element={<Profile />} />
                   <Route path="*" element={<Navigate to="/" replace />} />
                 </Routes>

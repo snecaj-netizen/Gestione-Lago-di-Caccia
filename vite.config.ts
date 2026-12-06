@@ -60,37 +60,14 @@ export default defineConfig(({mode}) => {
               }
             },
             {
-              urlPattern: /^\/api\/admin\//,
-              handler: 'NetworkOnly'
-            },
-            {
               urlPattern: /^\/api\//,
-              handler: 'NetworkFirst',
-              options: {
-                cacheName: 'api-cache',
-                expiration: {
-                  maxEntries: 50,
-                  maxAgeSeconds: 24 * 60 * 60 // 24 hours
-                }
-              }
-            },
-            {
-              urlPattern: /regulation\.pdf$/,
-              handler: 'NetworkFirst',
-              options: {
-                cacheName: 'pdf-cache',
-                expiration: {
-                  maxEntries: 2,
-                  maxAgeSeconds: 30 * 24 * 60 * 60 // 30 days
-                }
-              }
+              handler: 'NetworkOnly'
             }
           ]
         }
       })
     ],
     define: {
-      'process.env.GEMINI_API_KEY': JSON.stringify(env.GEMINI_API_KEY),
       'import.meta.env.VITE_FIREBASE_PROJECT_ID': JSON.stringify(env.FIREBASE_PROJECT_ID || env.VITE_FIREBASE_PROJECT_ID),
       'import.meta.env.VITE_FIREBASE_APP_ID': JSON.stringify(env.FIREBASE_APP_ID || env.VITE_FIREBASE_APP_ID),
       'import.meta.env.VITE_FIREBASE_API_KEY': JSON.stringify(env.FIREBASE_API_KEY || env.VITE_FIREBASE_API_KEY),

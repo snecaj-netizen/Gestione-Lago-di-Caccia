@@ -3,6 +3,8 @@ export interface UserProfile {
   email: string;
   username?: string;
   password?: string;
+  passwordHash?: string;
+  hasPassword?: boolean;
   displayName: string;
   role: 'admin' | 'socio' | 'quotista';
   isActive: boolean;
