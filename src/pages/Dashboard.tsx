@@ -344,7 +344,7 @@ export function Dashboard() {
           </div>
           <div>
             <p className={cn(
-              "text-3xl font-bold tracking-tighter tabular-nums",
+              "text-2xl sm:text-3xl font-bold tracking-tight tabular-nums truncate",
               isNegativeBalance ? "text-rose-600 font-black" : "text-slate-900"
             )}>
               {totalBalance < 0 ? `-€${Math.abs(totalBalance).toLocaleString()}` : `€${totalBalance.toLocaleString()}`}
@@ -375,7 +375,7 @@ export function Dashboard() {
             <Bird size={20} className="text-earth-brown" />
           </div>
           <div>
-            <p className="text-3xl font-bold text-slate-900 tracking-tighter">{totalBirds}</p>
+            <p className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight tabular-nums truncate">{totalBirds}</p>
             <div className="mt-2 text-[10px] font-bold text-slate-400">
               {harvests.filter(h => isAnatide(h.species)).reduce((a, b) => a + b.count, 0)} Anatidi registrati
             </div>
@@ -395,9 +395,9 @@ export function Dashboard() {
             <TrendingUp size={20} className="text-emerald-700 group-hover:scale-110 transition-transform" />
           </div>
           <div>
-            <div className="flex items-baseline gap-1.5 flex-wrap">
-              <span className="text-3xl font-bold text-slate-900 tracking-tighter">€{totalIncome.toLocaleString()}</span>
-              <span className="text-xs font-bold text-slate-400">/ €{totalExpectedQuotas.toLocaleString()}</span>
+            <div className="flex items-baseline gap-1.5 flex-wrap min-w-0">
+              <span className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight tabular-nums truncate">€{totalIncome.toLocaleString()}</span>
+              <span className="text-xs font-bold text-slate-400 tabular-nums">/ €{totalExpectedQuotas.toLocaleString()}</span>
             </div>
             <div className="mt-2 space-y-1">
               <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
@@ -429,10 +429,10 @@ export function Dashboard() {
             <TrendingDown size={20} className="text-rose-700 group-hover:scale-110 transition-transform" />
           </div>
           <div>
-            <div className="flex items-baseline gap-1.5 flex-wrap">
-              <span className="text-3xl font-bold text-slate-900 tracking-tighter">€{totalExpense.toLocaleString()}</span>
+            <div className="flex items-baseline gap-1.5 flex-wrap min-w-0">
+              <span className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight tabular-nums truncate">€{totalExpense.toLocaleString()}</span>
               {budgetExpense > 0 && (
-                <span className="text-xs font-bold text-slate-400">/ €{budgetExpense.toLocaleString()} prev.</span>
+                <span className="text-xs font-bold text-slate-400 tabular-nums">/ €{budgetExpense.toLocaleString()} prev.</span>
               )}
             </div>
             <div className="mt-2 space-y-1">
