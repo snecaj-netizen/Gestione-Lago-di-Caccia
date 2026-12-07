@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useWeather } from '../hooks/useWeather';
-import { CloudRain, Sun, Wind, Cloud, Thermometer, Droplets, MapPin, Calendar as CalendarIcon, ShieldAlert, Compass, Moon, ChevronRight, X, Clock } from 'lucide-react';
+import { CloudRain, Sun, Wind, Cloud, Thermometer, Droplets, MapPin, Calendar as CalendarIcon, ShieldAlert, Compass, Moon, ChevronRight, X, Clock, Sunrise, Sunset } from 'lucide-react';
 import {
   ComposedChart,
   Area,
@@ -241,7 +241,12 @@ export function WeatherPage() {
                     <Moon size={16} className="text-accent-gold shrink-0" />
                     <div>
                       <p className="text-[7px] font-black uppercase tracking-widest text-white/50 leading-none mb-1">Luna</p>
-                      <p className="text-[10px] sm:text-xs font-bold leading-none">{selectedDay.moonPhase}</p>
+                      <p className="text-[10px] sm:text-xs font-bold leading-none">
+                        {selectedDay.moonPhase}
+                        {typeof selectedDay.moonIllumination === 'number' && (
+                          <span className="text-white/60 font-medium ml-1">({selectedDay.moonIllumination}%)</span>
+                        )}
+                      </p>
                     </div>
                   </div>
                 </div>
@@ -267,11 +272,11 @@ export function WeatherPage() {
                   </div>
                 </div>
 
-                <div className="flex flex-row flex-wrap items-center gap-3 sm:gap-6">
-                  <div className="flex items-center gap-4 bg-white/10 px-4 py-4 sm:px-6 rounded-xl border border-white/10 backdrop-blur-sm flex-1 min-w-[140px] max-w-[220px]">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                  <div className="flex items-center gap-4 bg-white/10 px-4 py-4 rounded-xl border border-white/10 backdrop-blur-sm">
                     <Wind size={24} className="text-accent-gold shrink-0" />
-                    <div>
-                      <p className="text-lg sm:text-2xl font-black leading-none mb-1">
+                    <div className="min-w-0">
+                      <p className="text-lg sm:text-2xl font-black leading-none mb-1 tabular-nums">
                         {selectedDay.windSpeed.toFixed(1)} 
                         <span className="text-[9px] sm:text-xs font-normal opacity-50 ml-1">km/h</span>
                       </p>
@@ -279,16 +284,82 @@ export function WeatherPage() {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-4 bg-white/10 px-4 py-4 sm:px-6 rounded-xl border border-white/10 backdrop-blur-sm flex-1 min-w-[140px] max-w-[220px]">
+                  <div className="flex items-center gap-4 bg-white/10 px-4 py-4 rounded-xl border border-white/10 backdrop-blur-sm">
                     <Droplets size={24} className="text-blue-300 shrink-0" />
-                    <div>
-                      <p className="text-lg sm:text-2xl font-black leading-none mb-1">
+                    <div className="min-w-0">
+                      <p className="text-lg sm:text-2xl font-black leading-none mb-1 tabular-nums">
                         {selectedDay.rainProb}% 
                         <span className="text-[9px] sm:text-xs font-normal opacity-50 ml-1">{selectedDay.rainAmount.toFixed(1)}mm</span>
                       </p>
                       <p className="text-[9px] font-black uppercase tracking-widest text-white/40">Pioggia</p>
                     </div>
                   </div>
+
+                  {/* Sole: Alba & Tramonto */}
+                  <div className="flex items-center gap-3.5 bg-white/10 px-4 py-4 rounded-xl border border-white/10 backdrop-blur-sm">
+                    <Sun size={24} className="text-amber-300 shrink-0" />
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-3">
+                        <div>
+                          <p className="text-[8px] font-black uppercase tracking-widest text-white/50 flex items-center gap-1 leading-none mb-1">
+                            <Sunrise size={10} className="text-amber-300" /> Alba
+                          </p>
+                          <p className="text-base sm:text-lg font-black leading-none tabular-nums">
+                            {selectedDay.sunrise || '--:--'}
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <p className="text-[8px] font-black uppercase tracking-widest text-white/50 flex items-center justify-end gap-1 leading-none mb-1">
+                            <Sunset size={10} className="text-orange-300" /> Tramonto
+                          </p>
+                          <p className="text-base sm:text-lg font-black leading-none tabular-nums">
+                            {selectedDay.sunset || '--:--'}
+                          </p>
+                        </div>
+                      </div>
+                      <p className="text-[9px] font-black uppercase tracking-widest text-white/40 mt-1.5">Sole</p>
+                    </div>
+                  </div>
+
+                  {/* Luna: Alba & Tramonto (quando presente) */}
+                  {selectedDay.isMoonPresent ? (
+                    <div className="flex items-center gap-3.5 bg-white/10 px-4 py-4 rounded-xl border border-white/10 backdrop-blur-sm">
+                      <Moon size={24} className="text-indigo-200 shrink-0" />
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-3">
+                          <div>
+                            <p className="text-[8px] font-black uppercase tracking-widest text-white/50 leading-none mb-1">
+                              Alba Luna
+                            </p>
+                            <p className="text-base sm:text-lg font-black leading-none tabular-nums">
+                              {selectedDay.moonrise || '--:--'}
+                            </p>
+                          </div>
+                          <div className="text-right">
+                            <p className="text-[8px] font-black uppercase tracking-widest text-white/50 leading-none mb-1">
+                              Tramonto
+                            </p>
+                            <p className="text-base sm:text-lg font-black leading-none tabular-nums">
+                              {selectedDay.moonset || '--:--'}
+                            </p>
+                          </div>
+                        </div>
+                        <p className="text-[9px] font-black uppercase tracking-widest text-white/40 mt-1.5 truncate">
+                          {selectedDay.moonPhase}
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-3.5 bg-white/5 px-4 py-4 rounded-xl border border-white/10 backdrop-blur-sm opacity-75">
+                      <Moon size={24} className="text-white/40 shrink-0" />
+                      <div className="min-w-0">
+                        <p className="text-sm font-black leading-tight text-white/80">Luna non visibile</p>
+                        <p className="text-[9px] font-black uppercase tracking-widest text-white/40 mt-1">
+                          {selectedDay.moonPhase}
+                        </p>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

@@ -128,6 +128,12 @@ export interface WeatherData {
   rainAmount: number;
   icon: string;
   moonPhase: string;
+  sunrise?: string;
+  sunset?: string;
+  moonrise?: string;
+  moonset?: string;
+  moonIllumination?: number;
+  isMoonPresent?: boolean;
   hourly: HourlyForecast[];
 }
 

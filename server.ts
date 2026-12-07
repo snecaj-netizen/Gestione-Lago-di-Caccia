@@ -1179,7 +1179,7 @@ async function startServer() {
         latitude: latNum.toFixed(6),
         longitude: lonNum.toFixed(6),
         hourly: "temperature_2m,precipitation_probability,precipitation,wind_speed_10m,wind_direction_10m,weather_code",
-        daily: "weather_code,temperature_2m_max,temperature_2m_min,wind_speed_10m_max,wind_direction_10m_dominant,precipitation_probability_max,precipitation_sum",
+        daily: "weather_code,temperature_2m_max,temperature_2m_min,wind_speed_10m_max,wind_direction_10m_dominant,precipitation_probability_max,precipitation_sum,sunrise,sunset",
         forecast_days: "14",
         timezone: "auto"
       });
