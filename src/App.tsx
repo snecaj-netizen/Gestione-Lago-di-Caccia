@@ -63,7 +63,6 @@ function Sidebar({
   setIsOpen,
   decreaseFontSize,
   increaseFontSize,
-  scaleIndex,
   fontScale,
   FONT_SCALES
 }: { 
@@ -71,7 +70,6 @@ function Sidebar({
   setIsOpen: (val: boolean) => void,
   decreaseFontSize: () => void,
   increaseFontSize: () => void,
-  scaleIndex: number,
   fontScale: number,
   FONT_SCALES: number[]
 }) {
@@ -179,7 +177,7 @@ function Sidebar({
             <div className="mt-2.5 flex items-center bg-white/10 rounded-lg p-0.5 gap-0.5 shadow-inner border border-white/15">
               <button 
                 onClick={decreaseFontSize}
-                disabled={scaleIndex === 0}
+                disabled={fontScale <= FONT_SCALES[0]}
                 className="p-1 px-3 rounded hover:bg-white/10 text-white disabled:opacity-30 disabled:hover:bg-transparent transition-all text-xs font-black flex items-center justify-center min-w-[28px] h-[28px] cursor-pointer disabled:cursor-not-allowed active:scale-90"
                 title="Riduci testo (A-)"
               >
@@ -190,7 +188,7 @@ function Sidebar({
               </span>
               <button 
                 onClick={increaseFontSize}
-                disabled={scaleIndex === FONT_SCALES.length - 1}
+                disabled={fontScale >= FONT_SCALES[FONT_SCALES.length - 1]}
                 className="p-1 px-3 rounded hover:bg-white/10 text-white disabled:opacity-30 disabled:hover:bg-transparent transition-all text-xs font-black flex items-center justify-center min-w-[28px] h-[28px] cursor-pointer disabled:cursor-not-allowed active:scale-90"
                 title="Aumenta testo (A+)"
               >
@@ -654,7 +652,7 @@ function Logo() {
 }
 
 function MainLayout() {
-  const { profile, logout } = useAuth();
+  const { profile, logout, fontScale, setFontScale } = useAuth();
   const [isOpen, setIsOpen] = React.useState(false);
   const [showProfileMenu, setShowProfileMenu] = React.useState(false);
   const [showNotifications, setShowNotifications] = React.useState(false);
@@ -664,30 +662,18 @@ function MainLayout() {
 
   // Font size adjustment for older users
   const FONT_SCALES = [90, 100, 110, 120, 135, 150];
-  const [fontScale, setFontScale] = React.useState(() => {
-    return Number(safeLocalStorage.getItem('lake_font_scale') || '100');
-  });
-
-  React.useEffect(() => {
-    try {
-      document.documentElement.style.fontSize = `${fontScale}%`;
-      safeLocalStorage.setItem('lake_font_scale', fontScale.toString());
-    } catch (e) {
-      console.warn("Could not set font scale on document element:", e);
-    }
-  }, [fontScale]);
-
-  const scaleIndex = FONT_SCALES.indexOf(fontScale) !== -1 ? FONT_SCALES.indexOf(fontScale) : 1;
 
   const decreaseFontSize = () => {
-    if (scaleIndex > 0) {
-      setFontScale(FONT_SCALES[scaleIndex - 1]);
+    const prev = [...FONT_SCALES].reverse().find(s => s < fontScale);
+    if (prev !== undefined) {
+      setFontScale(prev);
     }
   };
 
   const increaseFontSize = () => {
-    if (scaleIndex < FONT_SCALES.length - 1) {
-      setFontScale(FONT_SCALES[scaleIndex + 1]);
+    const next = FONT_SCALES.find(s => s > fontScale);
+    if (next !== undefined) {
+      setFontScale(next);
     }
   };
 
@@ -836,7 +822,6 @@ function MainLayout() {
         setIsOpen={toggleSidebar}
         decreaseFontSize={decreaseFontSize}
         increaseFontSize={increaseFontSize}
-        scaleIndex={scaleIndex}
         fontScale={fontScale}
         FONT_SCALES={FONT_SCALES}
       />
@@ -1007,15 +992,6 @@ function MainLayout() {
 
 export default function App() {
   const [supportServiceWorker, setSupportServiceWorker] = React.useState(false);
-
-  React.useEffect(() => {
-    try {
-      const savedScale = safeLocalStorage.getItem('lake_font_scale') || '100';
-      document.documentElement.style.fontSize = `${savedScale}%`;
-    } catch (e) {
-      console.warn("Could not apply initial font scale:", e);
-    }
-  }, []);
 
   React.useEffect(() => {
     try {

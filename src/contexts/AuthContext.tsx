@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState, useRef, useCallback } from 'react';
 import {
   onAuthStateChanged,
   signInWithPopup,
@@ -7,17 +7,48 @@ import {
   User
 } from 'firebase/auth';
 import { auth, db } from '../firebase';
-import { getLocalCollection, saveLocalCollection, subscribeMockCollection, sanitizeClientUser } from '../services';
+import { getLocalCollection, saveLocalCollection, subscribeMockCollection, sanitizeClientUser, updateUserProfile } from '../services';
 import { UserProfile } from '../types';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { safeLocalStorage } from '../lib/safeLocalStorage';
 import { setAuthToken, clearAuthToken } from '../lib/authSession';
+
+const DEFAULT_FONT_SCALE = 100;
+const MIN_FONT_SCALE = 85;
+const MAX_FONT_SCALE = 150;
+
+const clampFontScale = (val: number): number => {
+  if (!Number.isFinite(val)) return DEFAULT_FONT_SCALE;
+  return Math.min(MAX_FONT_SCALE, Math.max(MIN_FONT_SCALE, Math.round(val)));
+};
+
+const readStoredFontScale = (uid?: string | null): number | null => {
+  if (uid) {
+    const perUser = safeLocalStorage.getItem(`lake_font_scale_${uid}`);
+    if (perUser !== null) {
+      const parsed = Number(perUser);
+      if (Number.isFinite(parsed) && parsed >= MIN_FONT_SCALE && parsed <= MAX_FONT_SCALE) {
+        return clampFontScale(parsed);
+      }
+    }
+  }
+  const globalScale = safeLocalStorage.getItem('lake_font_scale');
+  if (globalScale !== null) {
+    const parsed = Number(globalScale);
+    if (Number.isFinite(parsed) && parsed >= MIN_FONT_SCALE && parsed <= MAX_FONT_SCALE) {
+      return clampFontScale(parsed);
+    }
+  }
+  return null;
+};
 
 interface AuthContextType {
   user: User | null;
   profile: UserProfile | null;
   loading: boolean;
   adminNeedsSetup: boolean;
+  fontScale: number;
+  setFontScale: (scale: number) => void;
   signIn: () => Promise<void>;
   signInWithCredentials: (username: string, password: string, rememberMe?: boolean) => Promise<void>;
   claimAdminPassword: (password: string) => Promise<void>;
@@ -31,6 +62,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [adminNeedsSetup, setAdminNeedsSetup] = useState<boolean>(false);
+  const [fontScale, setFontScaleState] = useState<number>(() => readStoredFontScale() ?? DEFAULT_FONT_SCALE);
+  const pendingScaleSyncRef = useRef<number | null>(null);
 
   // Purge any legacy insecure client-side session/password caches
   useEffect(() => {
@@ -39,28 +72,95 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     safeLocalStorage.removeItem('lake_app_profile');
   }, []);
 
-  // Apply default 120% font size or user custom size immediately
+  // Apply font scale directly as percentage on <html> so 100% is true 100%
   useEffect(() => {
     try {
-      const activeUid = user?.uid;
-      let targetSize = 120;
+      document.documentElement.style.fontSize = `${fontScale}%`;
+      safeLocalStorage.setItem('lake_font_scale', fontScale.toString());
+      const activeUid = profile?.uid || user?.uid;
       if (activeUid) {
-        const userSize = safeLocalStorage.getItem(`lake_font_size_${activeUid}`);
-        if (userSize) {
-          const parsed = parseInt(userSize, 10);
-          if (!isNaN(parsed) && parsed >= 80 && parsed <= 160) targetSize = parsed;
-        }
+        safeLocalStorage.setItem(`lake_font_scale_${activeUid}`, fontScale.toString());
       }
-      if (targetSize === 120) {
-        const globalSize = safeLocalStorage.getItem('lake_font_size');
-        if (globalSize) {
-          const parsed = parseInt(globalSize, 10);
-          if (!isNaN(parsed) && parsed >= 80 && parsed <= 160) targetSize = parsed;
-        }
-      }
-      document.documentElement.style.fontSize = `${(targetSize / 100) * 16}px`;
     } catch {}
-  }, [user?.uid]);
+  }, [fontScale, profile?.uid, user?.uid]);
+
+  // Synchronize font scale with logged-in user's saved profile preference
+  useEffect(() => {
+    const activeUid = profile?.uid;
+    if (!activeUid) return;
+
+    const isMigrated = safeLocalStorage.getItem('lake_font_v2') === '1';
+    const lastScaleUid = safeLocalStorage.getItem('lake_font_scale_uid');
+    const localScale = readStoredFontScale(activeUid);
+    const serverScale =
+      typeof profile.fontSize === 'number' &&
+      profile.fontSize >= MIN_FONT_SCALE &&
+      profile.fontSize <= MAX_FONT_SCALE
+        ? clampFontScale(profile.fontSize)
+        : null;
+
+    if (!isMigrated) {
+      safeLocalStorage.setItem('lake_font_v2', '1');
+      safeLocalStorage.setItem('lake_font_scale_uid', activeUid);
+      safeLocalStorage.removeItem('lake_font_size');
+      safeLocalStorage.removeItem(`lake_font_size_${activeUid}`);
+
+      // Preserve user's explicit lake_font_scale from the app UI if present, otherwise use server (if not legacy 120) or 100%
+      if (localScale !== null) {
+        setFontScaleState(localScale);
+        if (serverScale !== localScale) {
+          pendingScaleSyncRef.current = localScale;
+          updateUserProfile(activeUid, { fontSize: localScale }).catch(() => {});
+        }
+        return;
+      }
+
+      if (serverScale !== null) {
+        setFontScaleState(serverScale);
+      } else {
+        setFontScaleState(DEFAULT_FONT_SCALE);
+      }
+      return;
+    }
+
+    // If user switched account on this device, load that user's saved zoom
+    if (lastScaleUid !== activeUid) {
+      safeLocalStorage.setItem('lake_font_scale_uid', activeUid);
+      const userSpecificLocal = safeLocalStorage.getItem(`lake_font_scale_${activeUid}`);
+      const parsedUserLocal = userSpecificLocal !== null ? clampFontScale(Number(userSpecificLocal)) : null;
+      const target = serverScale ?? parsedUserLocal ?? DEFAULT_FONT_SCALE;
+      setFontScaleState(target);
+      return;
+    }
+
+    // If a local change is currently syncing to Firestore, ignore stale snapshot echoes
+    if (pendingScaleSyncRef.current !== null) {
+      if (serverScale === pendingScaleSyncRef.current) {
+        pendingScaleSyncRef.current = null;
+      }
+      return;
+    }
+
+    if (serverScale !== null && serverScale !== fontScale) {
+      setFontScaleState(serverScale);
+    }
+  }, [profile?.uid, profile?.fontSize]);
+
+  const setFontScale = useCallback((nextScale: number) => {
+    const clamped = clampFontScale(nextScale);
+    pendingScaleSyncRef.current = clamped;
+    setFontScaleState(clamped);
+    safeLocalStorage.setItem('lake_font_v2', '1');
+    safeLocalStorage.setItem('lake_font_scale', clamped.toString());
+
+    const activeUid = profile?.uid || user?.uid;
+    if (activeUid) {
+      safeLocalStorage.setItem('lake_font_scale_uid', activeUid);
+      safeLocalStorage.setItem(`lake_font_scale_${activeUid}`, clamped.toString());
+      setProfile(prev => (prev ? { ...prev, fontSize: clamped } : prev));
+      updateUserProfile(activeUid, { fontSize: clamped }).catch(() => {});
+    }
+  }, [profile?.uid, user?.uid]);
 
   // Synchronize profile in real-time when user is logged in
   useEffect(() => {
@@ -376,6 +476,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         profile: finalProfile,
         loading,
         adminNeedsSetup,
+        fontScale,
+        setFontScale,
         signIn,
         signInWithCredentials,
         claimAdminPassword,
