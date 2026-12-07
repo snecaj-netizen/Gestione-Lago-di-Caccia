@@ -299,7 +299,7 @@ export function CashOverviewView({
               </div>
               <p
                 className={cn(
-                  'text-3xl font-bold tracking-tight tabular-nums mt-2',
+                  'text-xl sm:text-2xl lg:text-2xl font-bold tracking-tight tabular-nums mt-2',
                   totalBalance < 0 ? 'text-rose-600' : 'text-slate-900'
                 )}
               >
@@ -321,7 +321,7 @@ export function CashOverviewView({
                 <span>Entrate Incassate</span>
                 <TrendingUp size={16} className="text-emerald-700" />
               </div>
-              <p className="text-3xl font-bold tracking-tight text-emerald-700 tabular-nums mt-2">
+              <p className="text-xl sm:text-2xl lg:text-2xl font-bold tracking-tight text-emerald-700 tabular-nums mt-2">
                 {formatEuro(totalIncome)}
               </p>
             </div>
@@ -351,7 +351,7 @@ export function CashOverviewView({
                 <TrendingDown size={16} className="text-rose-700" />
               </div>
               <div className="flex items-baseline gap-2 mt-2">
-                <p className="text-3xl font-bold tracking-tight text-rose-700 tabular-nums">
+                <p className="text-xl sm:text-2xl lg:text-2xl font-bold tracking-tight text-rose-700 tabular-nums">
                   {formatEuro(totalExpense)}
                 </p>
                 {budgetExpense > 0 && (
@@ -392,7 +392,7 @@ export function CashOverviewView({
               </div>
               <p
                 className={cn(
-                  'text-3xl font-bold tracking-tight tabular-nums mt-2',
+                  'text-xl sm:text-2xl lg:text-2xl font-bold tracking-tight tabular-nums mt-2',
                   quotistiRemainingToCollect > 0 ? 'text-amber-700' : 'text-emerald-700'
                 )}
               >

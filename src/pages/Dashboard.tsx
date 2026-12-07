@@ -344,7 +344,7 @@ export function Dashboard() {
           </div>
           <div>
             <p className={cn(
-              "text-2xl sm:text-3xl font-bold tracking-tight tabular-nums truncate",
+              "text-xl sm:text-2xl lg:text-2xl font-bold tracking-tight tabular-nums",
               isNegativeBalance ? "text-rose-600 font-black" : "text-slate-900"
             )}>
               {totalBalance < 0 ? `-€${Math.abs(totalBalance).toLocaleString()}` : `€${totalBalance.toLocaleString()}`}
@@ -375,7 +375,7 @@ export function Dashboard() {
             <Bird size={20} className="text-earth-brown" />
           </div>
           <div>
-            <p className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight tabular-nums truncate">{totalBirds}</p>
+            <p className="text-xl sm:text-2xl lg:text-2xl font-bold text-slate-900 tracking-tight tabular-nums">{totalBirds}</p>
             <div className="mt-2 text-[10px] font-bold text-slate-400">
               {harvests.filter(h => isAnatide(h.species)).reduce((a, b) => a + b.count, 0)} Anatidi registrati
             </div>
@@ -396,7 +396,7 @@ export function Dashboard() {
           </div>
           <div>
             <div className="flex items-baseline gap-1.5 flex-wrap min-w-0">
-              <span className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight tabular-nums truncate">€{totalIncome.toLocaleString()}</span>
+              <span className="text-xl sm:text-2xl lg:text-2xl font-bold text-slate-900 tracking-tight tabular-nums">€{totalIncome.toLocaleString()}</span>
               <span className="text-xs font-bold text-slate-400 tabular-nums">/ €{totalExpectedQuotas.toLocaleString()}</span>
             </div>
             <div className="mt-2 space-y-1">
@@ -430,7 +430,7 @@ export function Dashboard() {
           </div>
           <div>
             <div className="flex items-baseline gap-1.5 flex-wrap min-w-0">
-              <span className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight tabular-nums truncate">€{totalExpense.toLocaleString()}</span>
+              <span className="text-xl sm:text-2xl lg:text-2xl font-bold text-slate-900 tracking-tight tabular-nums">€{totalExpense.toLocaleString()}</span>
               {budgetExpense > 0 && (
                 <span className="text-xs font-bold text-slate-400 tabular-nums">/ €{budgetExpense.toLocaleString()} prev.</span>
               )}
