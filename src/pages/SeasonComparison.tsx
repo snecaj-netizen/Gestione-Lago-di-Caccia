@@ -65,7 +65,7 @@ export function SeasonComparison() {
   const { profile } = useAuth();
   const [harvests, setHarvests] = useState<Harvest[]>([]);
   const [loading, setLoading] = useState(true);
-  const [category, setCategory] = useState<CategoryFilter>('tutte');
+  const [category, setCategory] = useState<CategoryFilter>('anatidi');
   const [hiddenSeasons, setHiddenSeasons] = useState<Set<string>>(new Set());
   const [speciesSearch, setSpeciesSearch] = useState('');
 

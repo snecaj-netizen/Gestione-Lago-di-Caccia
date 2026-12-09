@@ -32,7 +32,8 @@ import {
   BookOpen,
   Eye,
   EyeOff,
-  BarChart3
+  BarChart3,
+  ChevronDown
 } from 'lucide-react';
 import { cn } from './lib/utils';
 import { safeLocalStorage } from './lib/safeLocalStorage';
@@ -84,9 +85,17 @@ function Sidebar({
   const isStandalone = typeof window !== 'undefined' && 
     (window.matchMedia('(display-mode: standalone)').matches || (window.navigator as any).standalone === true);
 
-  // Close sidebar on path change
+  const canViewPastSeasons = profile?.role === 'admin' || profile?.role === 'socio';
+  const [abbattimentiOpen, setAbbattimentiOpen] = React.useState(
+    () => location.pathname === '/abbattimenti' || location.pathname === '/confronto-stagioni'
+  );
+
+  // Close sidebar on path change & auto-open Abbattimenti submenu when navigating inside it
   React.useEffect(() => {
     setIsOpen(false);
+    if (location.pathname === '/abbattimenti' || location.pathname === '/confronto-stagioni') {
+      setAbbattimentiOpen(true);
+    }
   }, [location.pathname]);
 
   React.useEffect(() => {
@@ -112,16 +121,33 @@ function Sidebar({
     }
   };
 
-  const navItems = [
+  interface NavItem {
+    name: string;
+    path: string;
+    icon: any;
+    children?: { name: string; path: string; icon: any }[];
+  }
+
+  const navItems: NavItem[] = [
     { name: 'Oggi al Lago', path: '/', icon: CalendarIcon },
     { name: 'Meteo Lago', path: '/meteo', icon: CloudSun },
-    { name: 'Abbattimenti', path: '/abbattimenti', icon: Target },
+    {
+      name: 'Abbattimenti',
+      path: '/abbattimenti',
+      icon: Target,
+      ...(canViewPastSeasons
+        ? {
+            children: [
+              { name: 'Confronto Stagioni', path: '/confronto-stagioni', icon: BarChart3 }
+            ]
+          }
+        : {})
+    },
     { name: 'Galleria Foto', path: '/galleria', icon: Camera },
     { name: 'Selvaggina in Cucina', path: '/ricette', icon: Utensils },
   ];
 
-  if (profile?.role === 'admin' || profile?.role === 'socio') {
-    navItems.push({ name: 'Confronto Stagioni', path: '/confronto-stagioni', icon: BarChart3 });
+  if (canViewPastSeasons) {
     navItems.push({ name: 'Spese & Quote', path: '/spese', icon: Wallet });
     navItems.push({ name: 'Dashboard', path: '/dashboard', icon: LayoutDashboard });
   }
@@ -201,25 +227,103 @@ function Sidebar({
           </div>
           <nav className="flex-1">
             <ul className="space-y-0.5">
-              {navItems.map((item) => (
-                <Link
-                  key={item.path}
-                  to={item.path}
-                  onClick={() => setIsOpen(false)}
-                  className={cn(
-                    "flex items-center gap-3.5 px-5 py-3 transition-all duration-200 border-l-4 font-semibold text-base sm:text-base",
-                    location.pathname === item.path 
-                      ? "bg-white/15 border-accent-gold text-white font-bold shadow-xs" 
-                      : "border-transparent text-white/80 hover:bg-white/10 hover:text-white"
-                  )}
-                >
-                  <item.icon size={22} className={cn(
-                    "shrink-0",
-                    location.pathname === item.path ? "text-accent-gold" : "opacity-80"
-                  )} />
-                  <span className="truncate">{item.name}</span>
-                </Link>
-              ))}
+              {navItems.map((item) => {
+                const hasChildren = Boolean(item.children && item.children.length > 0);
+                const isParentActive = location.pathname === item.path;
+                const isChildActive = Boolean(item.children?.some((c) => location.pathname === c.path));
+
+                if (!hasChildren) {
+                  return (
+                    <li key={item.path}>
+                      <Link
+                        to={item.path}
+                        onClick={() => setIsOpen(false)}
+                        className={cn(
+                          "flex items-center gap-3.5 px-5 py-3 transition-all duration-200 border-l-4 font-semibold text-base sm:text-base",
+                          isParentActive
+                            ? "bg-white/15 border-accent-gold text-white font-bold shadow-xs"
+                            : "border-transparent text-white/80 hover:bg-white/10 hover:text-white"
+                        )}
+                      >
+                        <item.icon size={22} className={cn(
+                          "shrink-0",
+                          isParentActive ? "text-accent-gold" : "opacity-80"
+                        )} />
+                        <span className="truncate">{item.name}</span>
+                      </Link>
+                    </li>
+                  );
+                }
+
+                return (
+                  <li key={item.path}>
+                    <div
+                      className={cn(
+                        "flex items-center transition-all duration-200 border-l-4",
+                        isParentActive
+                          ? "bg-white/15 border-accent-gold text-white font-bold shadow-xs"
+                          : isChildActive
+                            ? "bg-white/5 border-accent-gold/60 text-white font-semibold"
+                            : "border-transparent text-white/80 hover:bg-white/10 hover:text-white font-semibold"
+                      )}
+                    >
+                      <Link
+                        to={item.path}
+                        onClick={() => {
+                          setAbbattimentiOpen(true);
+                          setIsOpen(false);
+                        }}
+                        className="flex-1 flex items-center gap-3.5 pl-5 pr-2 py-3 text-base sm:text-base min-w-0"
+                      >
+                        <item.icon size={22} className={cn(
+                          "shrink-0",
+                          isParentActive || isChildActive ? "text-accent-gold" : "opacity-80"
+                        )} />
+                        <span className="truncate">{item.name}</span>
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={() => setAbbattimentiOpen((prev) => !prev)}
+                        aria-label={abbattimentiOpen ? "Chiudi sottomenù Abbattimenti" : "Apri sottomenù Abbattimenti"}
+                        className="px-4 py-3 text-white/70 hover:text-white transition-colors cursor-pointer shrink-0"
+                      >
+                        <ChevronDown
+                          size={18}
+                          className={cn("transition-transform duration-200", abbattimentiOpen && "rotate-180")}
+                        />
+                      </button>
+                    </div>
+
+                    {abbattimentiOpen && (
+                      <ul className="bg-black/15 py-1 space-y-0.5">
+                        {item.children!.map((sub) => {
+                          const subActive = location.pathname === sub.path;
+                          return (
+                            <li key={sub.path}>
+                              <Link
+                                to={sub.path}
+                                onClick={() => setIsOpen(false)}
+                                className={cn(
+                                  "flex items-center gap-3 pl-11 pr-5 py-2.5 text-sm transition-all duration-200 border-l-4",
+                                  subActive
+                                    ? "bg-white/15 border-accent-gold text-white font-bold"
+                                    : "border-transparent text-white/75 hover:bg-white/10 hover:text-white font-medium"
+                                )}
+                              >
+                                <sub.icon
+                                  size={17}
+                                  className={cn("shrink-0", subActive ? "text-accent-gold" : "opacity-80")}
+                                />
+                                <span className="truncate">{sub.name}</span>
+                              </Link>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           </nav>
 
