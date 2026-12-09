@@ -12,11 +12,56 @@ import {
   addDoc,
   deleteDoc,
   Timestamp,
-  getDocs
+  getDocs,
+  writeBatch
 } from 'firebase/firestore';
 import { UserProfile, HuntingDay, Transaction, Harvest, LakeSettings, HuntingPhoto, BudgetItem, Notification, HuntingTime, Recipe, HuntingLimit, TesserinoEntry, RegulationSummary, canonicalizeSpecies } from './types';
 import { format } from 'date-fns';
 import { safeLocalStorage } from './lib/safeLocalStorage';
+import { SEASON_2025_2026_HARVESTS } from './data/season2025_2026';
+import { SEASON_2024_2025_HARVESTS } from './data/season2024_2025';
+import { SEASON_2023_2024_HARVESTS } from './data/season2023_2024';
+import { SEASON_2022_2023_HARVESTS } from './data/season2022_2023';
+import { getSeasonKeyFromDate } from './lib/seasons';
+
+const HISTORICAL_HARVEST_SEEDS = [
+  {
+    seasonKey: '2025/2026',
+    idPrefix: 'hist_2025_2026_',
+    localFlag: 'lake_seed_2025_2026_v1',
+    markerDocId: 'seed_2025_2026',
+    seasonStart: '2025-09-21',
+    seasonEnd: '2026-01-31',
+    items: SEASON_2025_2026_HARVESTS
+  },
+  {
+    seasonKey: '2024/2025',
+    idPrefix: 'hist_2024_2025_',
+    localFlag: 'lake_seed_2024_2025_v1',
+    markerDocId: 'seed_2024_2025',
+    seasonStart: '2024-09-15',
+    seasonEnd: '2025-01-30',
+    items: SEASON_2024_2025_HARVESTS
+  },
+  {
+    seasonKey: '2023/2024',
+    idPrefix: 'hist_2023_2024_',
+    localFlag: 'lake_seed_2023_2024_v1',
+    markerDocId: 'seed_2023_2024',
+    seasonStart: '2023-09-17',
+    seasonEnd: '2024-01-31',
+    items: SEASON_2023_2024_HARVESTS
+  },
+  {
+    seasonKey: '2022/2023',
+    idPrefix: 'hist_2022_2023_',
+    localFlag: 'lake_seed_2022_2023_v1',
+    markerDocId: 'seed_2022_2023',
+    seasonStart: '2022-09-18',
+    seasonEnd: '2023-01-30',
+    items: SEASON_2022_2023_HARVESTS
+  }
+];
 
 // --- BEGIN MOCK DATABASE FALLBACK SYSTEM ---
 export const getLocalCollection = (col: string): any[] => {
@@ -278,8 +323,29 @@ if (typeof window !== 'undefined') {
       { id: 'tx-3', date: '2026-06-01', amount: -3500, type: 'spesa', category: 'Affitto', description: 'Pagamento Affitto Annuale Lago', payerUid: 'admin-id', payerName: 'Stefano' }
     ]));
   }
-  if (!safeLocalStorage.getItem('lake_db_harvests')) {
-    safeLocalStorage.setItem('lake_db_harvests', JSON.stringify([]));
+  try {
+    let existingHarvests: Harvest[] = JSON.parse(safeLocalStorage.getItem('lake_db_harvests') || '[]');
+    if (!Array.isArray(existingHarvests)) existingHarvests = [];
+    let harvestsChanged = !safeLocalStorage.getItem('lake_db_harvests');
+
+    for (const seed of HISTORICAL_HARVEST_SEEDS) {
+      if (!safeLocalStorage.getItem(seed.localFlag)) {
+        const alreadyHasSeason = existingHarvests.some(
+          h => (h.id && String(h.id).startsWith(seed.idPrefix)) || getSeasonKeyFromDate(h.date) === seed.seasonKey
+        );
+        if (!alreadyHasSeason) {
+          existingHarvests = [...existingHarvests, ...seed.items];
+          harvestsChanged = true;
+        }
+        safeLocalStorage.setItem(seed.localFlag, '1');
+      }
+    }
+
+    if (harvestsChanged) {
+      safeLocalStorage.setItem('lake_db_harvests', JSON.stringify(existingHarvests));
+    }
+  } catch (e) {
+    console.error('Error seeding historical harvests locally:', e);
   }
   if (!safeLocalStorage.getItem('lake_db_tesserino_entries')) {
     safeLocalStorage.setItem('lake_db_tesserino_entries', JSON.stringify([]));
@@ -1015,6 +1081,43 @@ export const deleteBudgetItem = async (itemId: string) => {
 };
 
 // Harvests
+let historicalSeasonsSeedAttempted = false;
+
+const ensureHistoricalSeasonsSeededInFirestore = async (existingList: Harvest[]) => {
+  if (!db || historicalSeasonsSeedAttempted) return;
+  historicalSeasonsSeedAttempted = true;
+
+  for (const seed of HISTORICAL_HARVEST_SEEDS) {
+    const alreadyHasSeason = existingList.some(
+      h => (h.id && h.id.startsWith(seed.idPrefix)) || getSeasonKeyFromDate(h.date) === seed.seasonKey
+    );
+    if (alreadyHasSeason) continue;
+
+    try {
+      const markerSnap = await getDoc(doc(db, 'settings', seed.markerDocId));
+      if (markerSnap.exists()) continue;
+
+      const batch = writeBatch(db);
+      seed.items.forEach(item => {
+        batch.set(doc(db!, 'harvests', item.id), {
+          date: item.date,
+          species: item.species,
+          count: item.count,
+          hunterUid: '',
+          hunterName: ''
+        });
+      });
+      batch.set(doc(db, 'settings', seed.markerDocId), {
+        seasonStart: seed.seasonStart,
+        seasonEnd: seed.seasonEnd
+      });
+      await batch.commit();
+    } catch (err) {
+      console.warn(`Could not auto-seed ${seed.seasonKey} harvests to Firestore:`, err);
+    }
+  }
+};
+
 export const subscribeToHarvests = (callback: (harvests: Harvest[]) => void) => {
   if (!db) {
     return subscribeMockCollection('harvests', (list) => {
@@ -1037,6 +1140,7 @@ export const subscribeToHarvests = (callback: (harvests: Harvest[]) => void) => 
   const q = query(collection(db, 'harvests'), orderBy('date', 'desc'));
   return onSnapshot(q, (snapshot) => {
     const list = snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id } as Harvest));
+    ensureHistoricalSeasonsSeededInFirestore(list);
     const updated = list.map(item => {
       const canonical = canonicalizeSpecies(item.species);
       if (item.species && item.species !== canonical) {
@@ -1312,7 +1416,9 @@ export const addHarvestsBatch = async (harvestsList: Omit<Harvest, 'id'>[]) => {
       const newDoc = addLocalDoc('harvests', h);
       createdDocs.push(newDoc);
     }
-    const summary = normalizedList.map(h => `${h.count}x ${h.species} (${h.hunterName})`).join(', ');
+    const summary = normalizedList
+      .map(h => `${h.count}x ${h.species}${h.hunterName ? ` (${h.hunterName})` : ''}`)
+      .join(', ');
     await notifyAdminsAndSubscribers(
       "Nuovo Abbattimento Registrato",
       `Registrati capi per la giornata: ${summary}`,
@@ -1327,7 +1433,9 @@ export const addHarvestsBatch = async (harvestsList: Omit<Harvest, 'id'>[]) => {
     const promises = normalizedList.map(h => addDoc(collection(db, 'harvests'), cleanData(h)));
     await Promise.all(promises);
 
-    const summary = normalizedList.map(h => `${h.count}x ${h.species} (${h.hunterName})`).join(', ');
+    const summary = normalizedList
+      .map(h => `${h.count}x ${h.species}${h.hunterName ? ` (${h.hunterName})` : ''}`)
+      .join(', ');
     await notifyAdminsAndSubscribers(
       "Nuovo Abbattimento Registrato",
       `Registrati capi per la giornata: ${summary}`,
@@ -1342,11 +1450,12 @@ export const addHarvestsBatch = async (harvestsList: Omit<Harvest, 'id'>[]) => {
 
 export const addHarvest = async (harvest: Omit<Harvest, 'id'>) => {
   const normalizedHarvest = { ...harvest, species: canonicalizeSpecies(harvest.species) };
+  const actorLabel = normalizedHarvest.hunterName || 'Amministratore';
   if (!db) {
     const newDoc = addLocalDoc('harvests', normalizedHarvest);
     await notifyAdminsAndSubscribers(
       "Nuovo Abbattimento",
-      `${normalizedHarvest.hunterName} ha registrato ${normalizedHarvest.count}x ${normalizedHarvest.species}`,
+      `${actorLabel} ha registrato ${normalizedHarvest.count}x ${normalizedHarvest.species}`,
       'harvest',
       `/abbattimenti?highlight=${newDoc.id}`,
       { harvestId: newDoc.id }
@@ -1359,7 +1468,7 @@ export const addHarvest = async (harvest: Omit<Harvest, 'id'>) => {
     // Notify admins and soci
     await notifyAdminsAndSubscribers(
       "Nuovo Abbattimento",
-      `${normalizedHarvest.hunterName} ha registrato ${normalizedHarvest.count}x ${normalizedHarvest.species}`,
+      `${actorLabel} ha registrato ${normalizedHarvest.count}x ${normalizedHarvest.species}`,
       'harvest',
       `/abbattimenti?highlight=${docRef.id}`,
       { harvestId: docRef.id }
@@ -1384,10 +1493,11 @@ export const updateHarvest = async (harvestId: string, updates: Partial<Harvest>
       const species = normalizedUpdates.species || oldData.species;
       const count = updates.count !== undefined ? updates.count : oldData.count;
       const oldCount = oldData.count;
+      const actorLabel = oldData.hunterName || 'Amministratore';
 
-      let message = `${oldData.hunterName} ha modificato un record: ${species}`;
+      let message = `${actorLabel} ha modificato un record: ${species}`;
       if (updates.count !== undefined && updates.count !== oldCount) {
-        message = `${oldData.hunterName} ha aggiornato il numero di capi per ${species}: da ${oldCount} a ${count}`;
+        message = `${actorLabel} ha aggiornato il numero di capi per ${species}: da ${oldCount} a ${count}`;
       }
 
       await notifyAdminsAndSubscribers(
@@ -1411,10 +1521,11 @@ export const updateHarvest = async (harvestId: string, updates: Partial<Harvest>
     const species = updates.species || oldData.species;
     const count = updates.count !== undefined ? updates.count : oldData.count;
     const oldCount = oldData.count;
+    const actorLabel = oldData.hunterName || 'Amministratore';
 
-    let message = `${oldData.hunterName} ha modificato un record: ${species}`;
+    let message = `${actorLabel} ha modificato un record: ${species}`;
     if (updates.count !== undefined && updates.count !== oldCount) {
-      message = `${oldData.hunterName} ha aggiornato il numero di capi per ${species}: da ${oldCount} a ${count}`;
+      message = `${actorLabel} ha aggiornato il numero di capi per ${species}: da ${oldCount} a ${count}`;
     }
 
     await notifyAdminsAndSubscribers(

@@ -37,6 +37,7 @@ import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, LabelList } 
 import { format, subDays, isAfter } from 'date-fns';
 import { it } from 'date-fns/locale';
 import { cn, formatUserName } from '../lib/utils';
+import { getSeasonKeyFromDate } from '../lib/seasons';
 import { isAnatide } from './Harvests';
 
 const safeFormatDate = (dateStr: any, formatStr: string, options?: any) => {
@@ -111,8 +112,7 @@ export function Dashboard() {
   const totalExpense = txs.filter(i => i.type === 'uscita').reduce((acc, i) => acc + i.amount, 0);
   const totalBalance = totalIncome - totalExpense;
   const isNegativeBalance = totalBalance < 0;
-  const totalBirds = harvests.reduce((acc, i) => acc + i.count, 0);
-  
+
   const getSeasonLabel = () => {
     const years = new Set<number>();
     limits.forEach(l => {
@@ -146,14 +146,17 @@ export function Dashboard() {
   };
 
   const seasonLabel = getSeasonLabel();
+
+  const currentSeasonHarvests = harvests.filter(h => getSeasonKeyFromDate(h.date) === seasonLabel);
+  const totalBirds = currentSeasonHarvests.reduce((acc, i) => acc + i.count, 0);
   
-  const recentHarvests = harvests.slice(0, 5);
+  const recentHarvests = currentSeasonHarvests.slice(0, 5);
   const recentTxs = txs.slice(0, 5);
 
-  // Top Hunters Logic - Solo Anatidi
+  // Top Hunters Logic - Solo Anatidi (stagione corrente, solo record con nome cacciatore)
   const huntersMap: Record<string, number> = {};
-  harvests.forEach(h => {
-    if (isAnatide(h.species)) {
+  currentSeasonHarvests.forEach(h => {
+    if (h.hunterName && h.hunterName.trim() && isAnatide(h.species)) {
       huntersMap[h.hunterName] = (huntersMap[h.hunterName] || 0) + h.count;
     }
   });
@@ -377,7 +380,7 @@ export function Dashboard() {
           <div>
             <p className="text-xl sm:text-2xl lg:text-2xl font-bold text-slate-900 tracking-tight tabular-nums">{totalBirds}</p>
             <div className="mt-2 text-[10px] font-bold text-slate-400">
-              {harvests.filter(h => isAnatide(h.species)).reduce((a, b) => a + b.count, 0)} Anatidi registrati
+              {currentSeasonHarvests.filter(h => isAnatide(h.species)).reduce((a, b) => a + b.count, 0)} Anatidi registrati ({seasonLabel})
             </div>
           </div>
         </div>

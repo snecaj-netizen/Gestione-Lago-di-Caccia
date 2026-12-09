@@ -5,6 +5,11 @@ import crypto from "crypto";
 import multer from "multer";
 import { GoogleGenAI, Type } from "@google/genai";
 import dotenv from "dotenv";
+import { SEASON_2025_2026_HARVESTS } from "./src/data/season2025_2026";
+import { SEASON_2024_2025_HARVESTS } from "./src/data/season2024_2025";
+import { SEASON_2023_2024_HARVESTS } from "./src/data/season2023_2024";
+import { SEASON_2022_2023_HARVESTS } from "./src/data/season2022_2023";
+import { getSeasonKeyFromDate } from "./src/lib/seasons";
 dotenv.config();
 
 // Start of Firebase Server Initialization via REST API
@@ -753,6 +758,85 @@ async function startServer() {
     });
   } else {
     console.log("[Boot] PDF di regolamento già presente su disco.");
+  }
+
+  // Idempotently seed historical hunting seasons harvest archives into Firestore if absent
+  if (isFirebaseConfigured) {
+    (async () => {
+      const historicalSeeds = [
+        {
+          seasonKey: '2025/2026',
+          idPrefix: 'hist_2025_2026_',
+          markerDocId: 'seed_2025_2026',
+          seasonStart: '2025-09-21',
+          seasonEnd: '2026-01-31',
+          items: SEASON_2025_2026_HARVESTS
+        },
+        {
+          seasonKey: '2024/2025',
+          idPrefix: 'hist_2024_2025_',
+          markerDocId: 'seed_2024_2025',
+          seasonStart: '2024-09-15',
+          seasonEnd: '2025-01-30',
+          items: SEASON_2024_2025_HARVESTS
+        },
+        {
+          seasonKey: '2023/2024',
+          idPrefix: 'hist_2023_2024_',
+          markerDocId: 'seed_2023_2024',
+          seasonStart: '2023-09-17',
+          seasonEnd: '2024-01-31',
+          items: SEASON_2023_2024_HARVESTS
+        },
+        {
+          seasonKey: '2022/2023',
+          idPrefix: 'hist_2022_2023_',
+          markerDocId: 'seed_2022_2023',
+          seasonStart: '2022-09-18',
+          seasonEnd: '2023-01-30',
+          items: SEASON_2022_2023_HARVESTS
+        }
+      ];
+
+      try {
+        let existingHarvests: Record<string, any>[] | null = null;
+        for (const seed of historicalSeeds) {
+          const marker = await restGetDoc('settings', seed.markerDocId);
+          if (marker) continue;
+
+          if (!existingHarvests) {
+            existingHarvests = await restListCollection('harvests');
+          }
+          const hasSeason = existingHarvests.some(
+            h => (h.id && String(h.id).startsWith(seed.idPrefix)) || getSeasonKeyFromDate(h.date) === seed.seasonKey
+          );
+          if (!hasSeason) {
+            console.log(`[Boot] Registrazione archivio abbattimenti stagione ${seed.seasonKey} (${seed.items.length} record)...`);
+            for (let i = 0; i < seed.items.length; i += 20) {
+              const chunk = seed.items.slice(i, i + 20);
+              await Promise.all(
+                chunk.map(item =>
+                  restSetDoc('harvests', item.id, {
+                    date: item.date,
+                    species: item.species,
+                    count: item.count,
+                    hunterUid: '',
+                    hunterName: ''
+                  })
+                )
+              );
+            }
+            console.log(`[Boot] Archivio stagione ${seed.seasonKey} salvato con successo su Firestore.`);
+          }
+          await restSetDoc('settings', seed.markerDocId, {
+            seasonStart: seed.seasonStart,
+            seasonEnd: seed.seasonEnd
+          });
+        }
+      } catch (err) {
+        console.warn("[Boot] Errore durante la verifica/salvataggio archivi storici:", err);
+      }
+    })();
   }
 
   // API Routes

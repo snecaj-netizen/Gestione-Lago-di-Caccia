@@ -13,11 +13,12 @@ import {
 } from '../services';
 import { Harvest, UserProfile, HuntingLimit, HuntingDay, LakeSettings, canonicalizeSpecies } from '../types';
 import { useAuth } from '../contexts/AuthContext';
-import { Plus, Target, Trash2, Search, Filter, X, Edit2, User, ChevronDown, ChevronRight, ShieldAlert, Users, Info, Calendar, Maximize, Trophy } from 'lucide-react';
+import { Plus, Target, Trash2, Search, Filter, X, Edit2, User, ChevronDown, ChevronRight, ShieldAlert, Users, Info, Calendar, Maximize, Trophy, BarChart3 } from 'lucide-react';
 import { cn, formatUserName } from '../lib/utils';
+import { getSeasonKeyFromDate, getSeasonStartEnd } from '../lib/seasons';
 import { format, parseISO, addDays, getDay } from 'date-fns';
 import { it } from 'date-fns/locale';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, LabelList, Cell, CartesianGrid } from 'recharts';
 
@@ -160,6 +161,7 @@ export function Harvests() {
   const [selectedMonth, setSelectedMonth] = useState<string | null>(null);
   const [dailySortMode, setDailySortMode] = useState<'date' | 'top'>('date');
   const [hunterChartView, setHunterChartView] = useState<'tutte' | 'anatidi' | 'altre'>('anatidi');
+  const [selectedSeason, setSelectedSeason] = useState<string>('');
   const [showDailyChartModal, setShowDailyChartModal] = useState(false);
   const [editingSourceIds, setEditingSourceIds] = useState<string[]>([]);
   const [deleteSourceIds, setDeleteSourceIds] = useState<string[]>([]);
@@ -216,10 +218,15 @@ export function Harvests() {
     };
   }, []);
 
+  const canViewPastSeasons = profile?.role === 'admin' || profile?.role === 'socio';
+
   useEffect(() => {
     if (highlightId && !loading && items.length > 0) {
       const targetItem = items.find(i => i.id === highlightId);
       if (targetItem) {
+        if (canViewPastSeasons) {
+          setSelectedSeason(getSeasonKeyFromDate(targetItem.date));
+        }
         const key = `${targetItem.date}_${canonicalizeSpecies(targetItem.species)}`;
         setExpandedDates(prev => ({ ...prev, [targetItem.date]: true }));
         setExpandedSpecies(prev => ({ ...prev, [key]: true }));
@@ -231,7 +238,7 @@ export function Harvests() {
         }
       }, 100);
     }
-  }, [highlightId, loading, items]);
+  }, [highlightId, loading, items, canViewPastSeasons]);
 
   // Available species list dynamically completed with species from tesserino / hunting_limits
   const availableSpecies = React.useMemo(() => {
@@ -280,8 +287,8 @@ export function Harvests() {
       date: item.date,
       species: item.species,
       count: item.count ? item.count.toString() : '',
-      hunterUid: item.hunterUid,
-      hunterName: item.hunterName
+      hunterUid: item.hunterUid || '',
+      hunterName: item.hunterName || ''
     });
     setShowModal(true);
   };
@@ -314,8 +321,8 @@ export function Harvests() {
     try {
       const canonicalSpecies = canonicalizeSpecies(formData.species);
       if (editingItem) {
-        const targetHunterUid = formData.hunterUid || editingItem.hunterUid;
-        const targetHunterName = formData.hunterName || editingItem.hunterName;
+        const targetHunterUid = formData.hunterUid ?? editingItem.hunterUid ?? '';
+        const targetHunterName = formData.hunterName ?? editingItem.hunterName ?? '';
         const excludedIds = new Set<string>(editingSourceIds.length > 0 ? editingSourceIds : [editingItem.id]);
 
         // Check if moving/editing onto an existing record of the same date + species + hunter
@@ -323,7 +330,10 @@ export function Harvests() {
           !excludedIds.has(h.id) &&
           h.date === formData.date &&
           canonicalizeSpecies(h.species).toLowerCase() === canonicalSpecies.toLowerCase() &&
-          (h.hunterUid === targetHunterUid || (!h.hunterUid && h.hunterName.toLowerCase().trim() === targetHunterName.toLowerCase().trim()))
+          (
+            (targetHunterUid && h.hunterUid === targetHunterUid) ||
+            (!targetHunterUid && !h.hunterUid && (h.hunterName || '').toLowerCase().trim() === targetHunterName.toLowerCase().trim())
+          )
         );
 
         if (matchingOtherRecords.length > 0) {
@@ -378,7 +388,7 @@ export function Harvests() {
             const existingMatches = items.filter(h =>
               h.date === formData.date &&
               canonicalizeSpecies(h.species).toLowerCase() === canonicalSpecies.toLowerCase() &&
-              (h.hunterUid === hunter.uid || (!h.hunterUid && h.hunterName.toLowerCase().trim() === hunter.displayName.toLowerCase().trim()))
+              (h.hunterUid === hunter.uid || (!h.hunterUid && (h.hunterName || '').toLowerCase().trim() === hunter.displayName.toLowerCase().trim()))
             );
 
             if (existingMatches.length > 0) {
@@ -479,22 +489,99 @@ export function Harvests() {
     return huntingDates;
   }, [profile, items, huntingDays, users, settings]);
 
+  const currentSeasonLabel = React.useMemo(() => {
+    // 1. Try to extract from limits first
+    const years = new Set<number>();
+    limits.forEach(l => {
+      if (!l.huntingPeriod) return;
+      const dateMatches = l.huntingPeriod.match(/(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})/g);
+      if (dateMatches) {
+        dateMatches.forEach(match => {
+          const parts = match.split(/[\/\-\.]/);
+          let year = parseInt(parts[parts.length - 1]);
+          if (year < 100) year += 2000;
+          years.add(year);
+        });
+      } else {
+        const standaloneYears = l.huntingPeriod.match(/\b(20\d{2})\b/g);
+        if (standaloneYears) {
+          standaloneYears.forEach(y => years.add(parseInt(y)));
+        }
+      }
+    });
+
+    if (years.size > 0) {
+      const sortedYears = Array.from(years).sort((a, b) => a - b);
+      const maxY = sortedYears[sortedYears.length - 1];
+      return `${maxY - 1}/${maxY}`;
+    }
+
+    // 2. Try to extract from settings
+    if (settings?.seasonStart && settings?.seasonEnd) {
+      try {
+        const start = new Date(settings.seasonStart);
+        const end = new Date(settings.seasonEnd);
+        if (!isNaN(start.getTime()) && !isNaN(end.getTime()) && start.getFullYear() !== end.getFullYear()) {
+          return `${start.getFullYear()}/${end.getFullYear()}`;
+        }
+      } catch (e) {}
+    }
+
+    // 3. Fallback based on current date
+    const now = new Date();
+    const currentYear = now.getFullYear();
+    const currentMonth = now.getMonth();
+    if (currentMonth >= 6) {
+      return `${currentYear}/${currentYear + 1}`;
+    }
+    return `${currentYear - 1}/${currentYear}`;
+  }, [limits, settings]);
+
+  const availableSeasons = React.useMemo(() => {
+    if (!canViewPastSeasons) {
+      return [currentSeasonLabel];
+    }
+    const seasonSet = new Set<string>([currentSeasonLabel, '2025/2026', '2024/2025', '2023/2024', '2022/2023']);
+    items.forEach(item => {
+      if (item.date) {
+        seasonSet.add(getSeasonKeyFromDate(item.date));
+      }
+    });
+    return Array.from(seasonSet).sort((a, b) => b.localeCompare(a));
+  }, [canViewPastSeasons, currentSeasonLabel, items]);
+
+  const activeSeason = canViewPastSeasons && selectedSeason && availableSeasons.includes(selectedSeason)
+    ? selectedSeason
+    : currentSeasonLabel;
+
+  const seasonLabel = activeSeason;
+
+  const handleSelectSeason = (season: string) => {
+    if (!canViewPastSeasons) return;
+    setSelectedSeason(season);
+    setSelectedMonth(null);
+    setExpandedDates({});
+    setExpandedSpecies({});
+  };
+
   const filteredItems = items.filter(item => {
     if (!profile) return false;
+    if (getSeasonKeyFromDate(item.date) !== activeSeason) return false;
+
     // Authorization check:
-    // - Admin and socio see all harvests
-    // - Quotista sees all harvests made on their hunting days (as well as their own harvests)
+    // - Admin and socio see all harvests across current and past seasons
+    // - Quotista sees only the current season harvests made on their hunting days or their own harvests
     const isQuotistaHuntingDay = userHuntingDateSet ? userHuntingDateSet.has(item.date) : false;
-    const matchesAuth = (profile.role === 'admin' || profile.role === 'socio')
+    const matchesAuth = canViewPastSeasons
       ? true
       : (item.hunterUid === profile.uid || isQuotistaHuntingDay);
 
     if (!matchesAuth) return false;
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
-      const matchSpecies = item.species.toLowerCase().includes(q);
-      const matchHunter = item.hunterName.toLowerCase().includes(q);
-      const matchDate = item.date.includes(q);
+      const matchSpecies = (item.species || '').toLowerCase().includes(q);
+      const matchHunter = (item.hunterName || '').toLowerCase().includes(q);
+      const matchDate = (item.date || '').includes(q);
       return matchSpecies || matchHunter || matchDate;
     }
     return true;
@@ -557,7 +644,8 @@ export function Harvests() {
         // Consolidate multiple rows for the same hunter within the same day & species
         const hunterMap = new Map<string, ConsolidatedHarvestItem>();
         speciesItems.forEach(item => {
-          const hunterKey = item.hunterUid || item.hunterName.toLowerCase().trim();
+          const cleanName = (item.hunterName || '').trim();
+          const hunterKey = item.hunterUid || (cleanName ? cleanName.toLowerCase() : '__anonymous__');
           const existing = hunterMap.get(hunterKey);
           if (existing) {
             existing.count += item.count;
@@ -565,6 +653,8 @@ export function Harvests() {
           } else {
             hunterMap.set(hunterKey, {
               ...item,
+              hunterUid: item.hunterUid || '',
+              hunterName: item.hunterName || '',
               species: speciesName,
               mergedSourceIds: [item.id]
             });
@@ -572,7 +662,7 @@ export function Harvests() {
         });
 
         const consolidatedItems = Array.from(hunterMap.values()).sort((a, b) =>
-          b.count - a.count || a.hunterName.localeCompare(b.hunterName)
+          b.count - a.count || (a.hunterName || '').localeCompare(b.hunterName || '')
         );
 
         return {
@@ -636,21 +726,29 @@ export function Harvests() {
 
   const availableMonths = React.useMemo(() => {
     const monthSet = new Set<string>();
+    const bounds = getSeasonStartEnd(activeSeason, settings);
     filteredItems.forEach(item => {
       if (item.date && item.date.length >= 7) {
         monthSet.add(item.date.slice(0, 7));
       }
     });
     huntingDays.forEach(hd => {
-      if (hd.date && hd.date.length >= 7 && hd.date <= today) {
+      if (
+        hd.date &&
+        hd.date.length >= 7 &&
+        getSeasonKeyFromDate(hd.date) === activeSeason &&
+        hd.date <= today &&
+        hd.date <= bounds.end
+      ) {
         monthSet.add(hd.date.slice(0, 7));
       }
     });
     if (monthSet.size === 0) {
-      monthSet.add(today.slice(0, 7));
+      const fallbackRef = bounds.end < today ? bounds.end : today;
+      monthSet.add(fallbackRef.slice(0, 7));
     }
     return Array.from(monthSet).sort((a, b) => a.localeCompare(b));
-  }, [filteredItems, huntingDays, today]);
+  }, [filteredItems, huntingDays, today, activeSeason, settings]);
 
   const latestHarvestMonth = React.useMemo(() => {
     const harvestMonths = filteredItems
@@ -843,9 +941,13 @@ export function Harvests() {
     }>();
 
     filteredItems.forEach(item => {
-      const key = item.hunterUid || item.hunterName || 'unknown';
+      const cleanName = (item.hunterName || '').trim();
+      if (!item.hunterUid && !cleanName) return; // Omit historical records with no hunter name
+
+      const key = item.hunterUid || cleanName;
       const userObj = users.find(u => u.uid === item.hunterUid);
-      const displayName = userObj?.displayName || item.hunterName || 'Cacciatore';
+      const displayName = userObj?.displayName || cleanName;
+      if (!displayName) return;
 
       if (!map.has(key)) {
         map.set(key, {
@@ -902,9 +1004,14 @@ export function Harvests() {
   const topHunterOverall = React.useMemo(() => {
     const map = new Map<string, { fullName: string; total: number }>();
     filteredItems.forEach(item => {
-      const key = item.hunterUid || item.hunterName || 'unknown';
+      const cleanName = (item.hunterName || '').trim();
+      if (!item.hunterUid && !cleanName) return;
+
+      const key = item.hunterUid || cleanName;
       const userObj = users.find(u => u.uid === item.hunterUid);
-      const displayName = userObj?.displayName || item.hunterName || 'Cacciatore';
+      const displayName = userObj?.displayName || cleanName;
+      if (!displayName) return;
+
       const existing = map.get(key) || { fullName: displayName, total: 0 };
       existing.total += item.count;
       map.set(key, existing);
@@ -913,121 +1020,66 @@ export function Harvests() {
     return sorted[0] || null;
   }, [filteredItems, users]);
 
-  const getSeasonLabel = React.useCallback(() => {
-    // 1. Try to extract from limits first
-    const years = new Set<number>();
-    limits.forEach(l => {
-      if (!l.huntingPeriod) return;
-      const dateMatches = l.huntingPeriod.match(/(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})/g);
-      if (dateMatches) {
-        dateMatches.forEach(match => {
-          const parts = match.split(/[\/\-\.]/);
-          let year = parseInt(parts[parts.length - 1]);
-          if (year < 100) year += 2000;
-          years.add(year);
-        });
-      } else {
-        const standaloneYears = l.huntingPeriod.match(/\b(20\d{2})\b/g);
-        if (standaloneYears) {
-          standaloneYears.forEach(y => years.add(parseInt(y)));
-        }
-      }
-    });
-
-    if (years.size > 0) {
-      const sortedYears = Array.from(years).sort((a, b) => a - b);
-      const maxY = sortedYears[sortedYears.length - 1];
-      const startY = maxY - 1;
-      return `${startY}/${maxY}`;
-    }
-
-    // 2. Try to extract from settings
-    if (settings?.seasonStart && settings?.seasonEnd) {
-      try {
-        const start = new Date(settings.seasonStart);
-        const end = new Date(settings.seasonEnd);
-        if (!isNaN(start.getTime()) && !isNaN(end.getTime()) && start.getFullYear() !== end.getFullYear()) {
-          return `${start.getFullYear()}/${end.getFullYear()}`;
-        }
-      } catch (e) {}
-    }
-
-    // 3. Fallback based on current date
-    const now = new Date();
-    const currentYear = now.getFullYear();
-    const currentMonth = now.getMonth(); // 0-indexed (0=Jan, 9=Oct)
-    if (currentMonth >= 6) {
-      return `${currentYear}/${currentYear + 1}`;
-    }
-    return `${currentYear - 1}/${currentYear}`;
-  }, [limits, settings]);
-
-  const seasonLabel = getSeasonLabel();
-
   const fullScreenTrendData = React.useMemo(() => {
-    const defaultSeasonStart = (new Date().getMonth() >= 6 
-      ? `${new Date().getFullYear()}-09-01` 
-      : `${new Date().getFullYear() - 1}-09-01`);
-    const seasonStart = settings?.seasonStart || defaultSeasonStart;
+    const bounds = getSeasonStartEnd(activeSeason, settings);
+    const effectiveEndStr = bounds.end < today ? bounds.end : today;
     const map = new Map<string, { date: string; anatidi: number; altreSpecie: number; total: number; huntersCount: number }>();
-    
-    // 1. Determine the actual start date for the chart
-    // It should be the first day that has either a harvest or an assignment, or the season start
+
+    const seasonHuntingDays = huntingDays.filter(d => getSeasonKeyFromDate(d.date) === activeSeason);
     const activityDates = [
       ...filteredItems.map(i => i.date),
-      ...huntingDays.map(d => d.date)
-    ].filter(d => d >= seasonStart).sort();
+      ...seasonHuntingDays.map(d => d.date)
+    ].filter(d => d >= bounds.start && d <= effectiveEndStr).sort();
 
-    // If we have any activity, start from the first one. Otherwise fallback to seasonStart.
-    const startDateStr = activityDates.length > 0 ? activityDates[0] : seasonStart;
+    const startDateStr = activeSeason !== currentSeasonLabel
+      ? bounds.start
+      : (activityDates.length > 0 ? activityDates[0] : bounds.start);
 
-    // 2. Identify all hunting days from the start date to today
+    if (startDateStr > effectiveEndStr && activityDates.length === 0) {
+      return [];
+    }
+
     try {
       const start = parseISO(startDateStr);
-      const end = parseISO(today);
+      const end = parseISO(effectiveEndStr);
       let current = start;
-      
+
       while (current <= end) {
         const dateStr = format(current, 'yyyy-MM-dd');
         const dayOfWeek = getDay(current); // 0=Dom, 1=Lun, 2=Mar, 3=Mer, 4=Gio, 5=Ven, 6=Sab
-        
+
         // In base alla legge venatoria, Martedì (2) e Venerdì (5) sono giornate di silenzio venatorio
         const isSilenceDay = dayOfWeek === 2 || dayOfWeek === 5;
         const isHuntingDay = !isSilenceDay;
 
-        // Recupera i cacciatori assegnati per informazione
-        const assigned = getAssignedHuntersForDate(dateStr, huntingDays, users, settings);
+        const assigned = getAssignedHuntersForDate(dateStr, seasonHuntingDays, users, settings);
 
-        // Include tutti i giorni di caccia autorizzati (anche se senza cacciatori presenti),
-        // oppure giorni speciali con cacciatori assegnati
         if (isHuntingDay || assigned.length > 0) {
-          map.set(dateStr, { 
-            date: dateStr, 
-            anatidi: 0, 
-            altreSpecie: 0, 
+          map.set(dateStr, {
+            date: dateStr,
+            anatidi: 0,
+            altreSpecie: 0,
             total: 0,
-            huntersCount: assigned.length 
+            huntersCount: assigned.length
           });
         }
-        
+
         current = addDays(current, 1);
       }
     } catch (e) {
       console.error("Error generating hunting days range:", e);
     }
 
-    // 3. Add harvests from filteredItems 
-    // This ensures that even if a day wasn't "officially" a hunting day but has data, it shows up
     filteredItems.forEach(item => {
-      if (item.date <= today && item.date >= startDateStr) {
+      if (item.date <= effectiveEndStr && item.date >= startDateStr) {
         if (!map.has(item.date)) {
-          const assigned = getAssignedHuntersForDate(item.date, huntingDays, users, settings);
-          map.set(item.date, { 
-            date: item.date, 
-            anatidi: 0, 
-            altreSpecie: 0, 
+          const assigned = getAssignedHuntersForDate(item.date, seasonHuntingDays, users, settings);
+          map.set(item.date, {
+            date: item.date,
+            anatidi: 0,
+            altreSpecie: 0,
             total: 0,
-            huntersCount: assigned.length 
+            huntersCount: assigned.length
           });
         }
         const entry = map.get(item.date)!;
@@ -1046,11 +1098,11 @@ export function Harvests() {
         ...item,
         formattedDate: formatWithWeekday(item.date)
       }));
-  }, [filteredItems, huntingDays, users, settings, today]);
+  }, [filteredItems, huntingDays, users, settings, today, activeSeason, currentSeasonLabel]);
 
   const canManage = (item: Harvest) => {
     if (!profile) return false;
-    return profile.role === 'admin' || item.hunterUid === profile.uid;
+    return profile.role === 'admin' || (Boolean(item.hunterUid) && item.hunterUid === profile.uid);
   };
 
   const isMatchingSpecies = (itemSpecies: string, targetSpecies: string): boolean => {
@@ -1069,12 +1121,26 @@ export function Harvests() {
     ? (formData.hunterUid || editingItem.hunterUid)
     : (assignedHuntersForSelectedDate.length > 0 ? assignedHuntersForSelectedDate[0].uid : (profile?.uid || ''));
 
+  const formSeasonKey = getSeasonKeyFromDate(formData.date);
+
   const dailyCount = items
-    .filter(h => h.date === formData.date && h.hunterUid === effectiveHunterUid && isMatchingSpecies(h.species, formData.species) && h.id !== editingItem?.id)
+    .filter(h =>
+      h.date === formData.date &&
+      Boolean(effectiveHunterUid) &&
+      h.hunterUid === effectiveHunterUid &&
+      isMatchingSpecies(h.species, formData.species) &&
+      h.id !== editingItem?.id
+    )
     .reduce((acc, h) => acc + h.count, 0);
 
   const seasonalCount = items
-    .filter(h => h.hunterUid === effectiveHunterUid && isMatchingSpecies(h.species, formData.species) && h.id !== editingItem?.id)
+    .filter(h =>
+      getSeasonKeyFromDate(h.date) === formSeasonKey &&
+      Boolean(effectiveHunterUid) &&
+      h.hunterUid === effectiveHunterUid &&
+      isMatchingSpecies(h.species, formData.species) &&
+      h.id !== editingItem?.id
+    )
     .reduce((acc, h) => acc + h.count, 0);
 
   // Calculate projected counts for limit checking
@@ -1101,18 +1167,64 @@ export function Harvests() {
         <div>
           <div className="flex flex-wrap items-center gap-2.5">
             <h1 className="text-3xl font-serif text-lake-green">Catture & Abbattimenti</h1>
-            {profile?.role === 'quotista' && (
+            {profile?.role === 'quotista' && activeSeason === currentSeasonLabel && (
               <span className="text-[10px] font-bold uppercase tracking-wider bg-amber-100 text-amber-900 border border-amber-300 px-2.5 py-0.5 rounded-full shadow-xs">
                 Tue Giornate di Caccia
               </span>
             )}
           </div>
           <p className="text-slate-gray font-medium">
-            {profile?.role === 'quotista'
+            {profile?.role === 'quotista' && activeSeason === currentSeasonLabel
               ? 'Registro del prelievo venatorio nelle tue giornate di caccia'
-              : 'Registro dettagliato del prelievo venatorio'}
+              : `Registro dettagliato del prelievo venatorio • Stagione ${activeSeason}`}
           </p>
         </div>
+
+        {/* Season Selector & Confronto Stagioni (Admin & Soci only) */}
+        {canViewPastSeasons && (
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2 bg-white border border-slate-200 rounded-xl p-1.5 shadow-sm">
+              <div className="flex items-center gap-1.5 px-2 text-[11px] font-black uppercase tracking-wider text-slate-400">
+                <Calendar size={14} className="text-lake-green" />
+                <span>Stagione</span>
+              </div>
+              {availableSeasons.map(season => {
+                const isSelected = activeSeason === season;
+                const isCurrent = season === currentSeasonLabel;
+                return (
+                  <button
+                    key={season}
+                    type="button"
+                    onClick={() => handleSelectSeason(season)}
+                    className={cn(
+                      "px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5",
+                      isSelected
+                        ? "bg-lake-green text-white shadow-sm"
+                        : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                    )}
+                  >
+                    <span>{season}</span>
+                    {isCurrent && (
+                      <span className={cn(
+                        "text-[9px] font-black uppercase px-1.5 py-0.5 rounded",
+                        isSelected ? "bg-white/20 text-white" : "bg-lake-green/10 text-lake-green"
+                      )}>
+                        Attuale
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+            <Link
+              to="/confronto-stagioni"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-lake-green hover:bg-lake-green hover:text-white hover:border-lake-green transition-all shadow-sm whitespace-nowrap shrink-0"
+            >
+              <BarChart3 size={15} />
+              <span>Confronto Stagioni</span>
+            </Link>
+          </div>
+        )}
       </header>
 
       {/* Summary Stats & Charts */}
@@ -1190,7 +1302,9 @@ export function Harvests() {
                   </p>
                 </>
               ) : (
-                <p className="text-sm text-slate-400 italic">Nessun dato disponibile</p>
+                <p className="text-sm text-slate-400 italic">
+                  {filteredItems.length > 0 ? 'Nomi cacciatori non registrati' : 'Nessun dato disponibile'}
+                </p>
               )}
             </div>
             <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
@@ -1467,8 +1581,10 @@ export function Harvests() {
 
           <div className="h-68 sm:h-72 w-full">
             {hunterChartData.length === 0 ? (
-              <div className="h-full flex items-center justify-center text-slate-400 text-xs italic">
-                Nessuna cattura registrata per questa selezione
+              <div className="h-full flex items-center justify-center text-slate-400 text-xs italic text-center px-4">
+                {filteredItems.length > 0
+                  ? `Dati sui singoli cacciatori non disponibili per la stagione ${activeSeason}`
+                  : 'Nessuna cattura registrata per questa selezione'}
               </div>
             ) : (
               <ResponsiveContainer width="100%" height="100%">
@@ -2057,7 +2173,9 @@ export function Harvests() {
                                     </span>
                                   </div>
                                   <span className="text-[11px] font-semibold text-slate-400 ml-5.5">
-                                    {speciesGroup.items.length} {speciesGroup.items.length === 1 ? 'cacciatore coinvolto' : 'cacciatori coinvolti'} • Clicca per visualizzare
+                                    {speciesGroup.items.some(i => i.hunterName || i.hunterUid)
+                                      ? `${speciesGroup.items.length} ${speciesGroup.items.length === 1 ? 'cacciatore coinvolto' : 'cacciatori coinvolti'} • Clicca per visualizzare`
+                                      : 'Riepilogo di giornata • Clicca per visualizzare'}
                                   </span>
                                 </div>
                               </div>
@@ -2094,62 +2212,67 @@ export function Harvests() {
                                         </tr>
                                       </thead>
                                       <tbody className="divide-y divide-slate-100">
-                                        {speciesGroup.items.map((item) => (
-                                          <tr 
-                                            key={item.id}
-                                            id={`harvest-${item.id}`}
-                                            className={cn(
-                                              "hover:bg-white/80 transition-colors",
-                                              item.mergedSourceIds.includes(highlightId || '') ? "bg-lake-green/10" : ""
-                                            )}
-                                          >
-                                            <td className="py-2.5 pl-2 font-bold text-xs sm:text-sm text-slate-800 flex items-center gap-2">
-                                              <div className="w-6 h-6 rounded-full bg-slate-200/80 text-slate-600 flex items-center justify-center text-[10px] font-bold shrink-0">
-                                                {item.hunterName.charAt(0).toUpperCase()}
-                                              </div>
-                                              <span>{formatUserName(item.hunterName)}</span>
-                                              {profile?.uid === item.hunterUid && (
-                                                <span className="text-[9px] font-extrabold uppercase tracking-wider text-lake-green bg-lake-green/10 px-1.5 py-0.5 rounded">
-                                                  Tu
-                                                </span>
+                                        {speciesGroup.items.map((item) => {
+                                          const hasHunterName = Boolean(item.hunterName && item.hunterName.trim());
+                                          return (
+                                            <tr 
+                                              key={item.id}
+                                              id={`harvest-${item.id}`}
+                                              className={cn(
+                                                "hover:bg-white/80 transition-colors",
+                                                item.mergedSourceIds.includes(highlightId || '') ? "bg-lake-green/10" : ""
                                               )}
-                                            </td>
+                                            >
+                                              <td className="py-2.5 pl-2 font-bold text-xs sm:text-sm text-slate-800 flex items-center gap-2">
+                                                <div className="w-6 h-6 rounded-full bg-slate-200/80 text-slate-600 flex items-center justify-center text-[10px] font-bold shrink-0">
+                                                  {hasHunterName ? item.hunterName.trim().charAt(0).toUpperCase() : <User size={12} />}
+                                                </div>
+                                                <span className={hasHunterName ? undefined : "text-slate-400 italic font-medium"}>
+                                                  {hasHunterName ? formatUserName(item.hunterName) : 'Non specificato'}
+                                                </span>
+                                                {item.hunterUid && profile?.uid === item.hunterUid && (
+                                                  <span className="text-[9px] font-extrabold uppercase tracking-wider text-lake-green bg-lake-green/10 px-1.5 py-0.5 rounded">
+                                                    Tu
+                                                  </span>
+                                                )}
+                                              </td>
                                             <td className="py-2.5 px-3 text-center text-xs font-semibold text-slate-500">
                                               {item.species}
                                             </td>
                                             <td className="py-2.5 pr-2 text-right font-black text-sm sm:text-base text-slate-900">
                                               {item.count} <span className="text-[10px] font-bold text-slate-400">{item.count === 1 ? 'capo' : 'capi'}</span>
                                             </td>
-                                            <td className="py-2.5 pr-2 text-right whitespace-nowrap">
-                                              {canManage(item) ? (
-                                                <div className="flex items-center justify-end gap-1">
-                                                  <button 
-                                                    onClick={() => handleOpenEdit(item)}
-                                                    className="p-1 rounded hover:bg-slate-200/60 text-slate-400 hover:text-lake-green transition-colors"
-                                                    title="Modifica quota"
-                                                    aria-label="Modifica"
-                                                  >
-                                                    <Edit2 size={13} />
-                                                  </button>
-                                                  <button 
-                                                    onClick={() => {
-                                                      setItemToDelete(item);
-                                                      setDeleteSourceIds(item.mergedSourceIds);
-                                                      setShowDeleteConfirm(true);
-                                                    }}
-                                                    className="p-1 rounded hover:bg-rose-100 text-slate-400 hover:text-rose-600 transition-colors"
-                                                    title="Elimina"
-                                                    aria-label="Elimina"
-                                                  >
-                                                    <Trash2 size={13} />
-                                                  </button>
-                                                </div>
-                                              ) : (
-                                                <span className="text-[10px] text-slate-300 italic">—</span>
-                                              )}
-                                            </td>
-                                          </tr>
-                                        ))}
+                                              <td className="py-2.5 pr-2 text-right whitespace-nowrap">
+                                                {canManage(item) ? (
+                                                  <div className="flex items-center justify-end gap-1">
+                                                    <button 
+                                                      onClick={() => handleOpenEdit(item)}
+                                                      className="p-1 rounded hover:bg-slate-200/60 text-slate-400 hover:text-lake-green transition-colors"
+                                                      title="Modifica quota"
+                                                      aria-label="Modifica"
+                                                    >
+                                                      <Edit2 size={13} />
+                                                    </button>
+                                                    <button 
+                                                      onClick={() => {
+                                                        setItemToDelete(item);
+                                                        setDeleteSourceIds(item.mergedSourceIds);
+                                                        setShowDeleteConfirm(true);
+                                                      }}
+                                                      className="p-1 rounded hover:bg-rose-100 text-slate-400 hover:text-rose-600 transition-colors"
+                                                      title="Elimina"
+                                                      aria-label="Elimina"
+                                                    >
+                                                      <Trash2 size={13} />
+                                                    </button>
+                                                  </div>
+                                                ) : (
+                                                  <span className="text-[10px] text-slate-300 italic">—</span>
+                                                )}
+                                              </td>
+                                            </tr>
+                                          );
+                                        })}
                                       </tbody>
                                     </table>
                                   </div>

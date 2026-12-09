@@ -31,7 +31,8 @@ import {
   FileText,
   BookOpen,
   Eye,
-  EyeOff
+  EyeOff,
+  BarChart3
 } from 'lucide-react';
 import { cn } from './lib/utils';
 import { safeLocalStorage } from './lib/safeLocalStorage';
@@ -48,6 +49,7 @@ import { Gallery } from './pages/Gallery';
 import { Recipes } from './pages/Recipes';
 import { Tesserino } from './pages/Tesserino';
 import { Regulation } from './pages/Regulation';
+import { SeasonComparison } from './pages/SeasonComparison';
 import { InstallModal } from './components/InstallModal';
 import { NotificationCenter } from './components/NotificationCenter';
 import { PWAUpdatePrompt } from './components/PWAUpdatePrompt';
@@ -119,6 +121,7 @@ function Sidebar({
   ];
 
   if (profile?.role === 'admin' || profile?.role === 'socio') {
+    navItems.push({ name: 'Confronto Stagioni', path: '/confronto-stagioni', icon: BarChart3 });
     navItems.push({ name: 'Spese & Quote', path: '/spese', icon: Wallet });
     navItems.push({ name: 'Dashboard', path: '/dashboard', icon: LayoutDashboard });
   }
@@ -966,6 +969,7 @@ function MainLayout() {
                     <>
                       <Route path="/dashboard" element={<Dashboard />} />
                       <Route path="/spese" element={<Accounting />} />
+                      <Route path="/confronto-stagioni" element={<SeasonComparison />} />
                     </>
                   )}
                   <Route path="/meteo" element={<WeatherPage />} />
