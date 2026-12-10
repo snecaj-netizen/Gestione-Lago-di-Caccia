@@ -1,25 +1,62 @@
 import React, { useState, useEffect } from 'react';
 import { 
-  subscribeToUsers, updateUserProfile, subscribeToSettings, updateSettings, 
-  addUserManually, deleteUser, subscribeToHuntingTimes, addHuntingTime, 
-  deleteHuntingTime, updateHuntingTime, subscribeToHuntingLimits, saveHuntingLimit, 
-  deleteHuntingLimit, clearAllHuntingLimits, clearAllHuntingTimes,
+  subscribeToUsers, updateUserProfile, updateSettings, 
+  addUserManually, deleteUser, addHuntingTime, 
+  deleteHuntingTime, updateHuntingTime, saveHuntingLimit, 
+  deleteHuntingLimit, subscribeToBudgetItems, addBudgetItem,
   downloadDatabaseBackup, fetchAllDatabaseData, AppBackupData, restoreDatabaseFromBackup
 } from '../services';
-import { UserProfile, LakeSettings, HuntingTime, HuntingLimit, canonicalizeSpecies } from '../types';
+import { UserProfile, LakeSettings, HuntingTime, HuntingLimit, BudgetItem, canonicalizeSpecies } from '../types';
 import { useAuth } from '../contexts/AuthContext';
+import { useSeason } from '../contexts/SeasonContext';
+import {
+  LEGACY_DEFAULT_SEASON,
+  getBudgetItemsForSeason,
+  getHuntingTimesForSeason,
+  getLimitsForSeason,
+  getNextSeasonKey,
+  getSeasonStartEnd,
+  getUserQuotaForSeason,
+  hasExplicitLimitsForSeason,
+  isValidSeasonKey
+} from '../lib/seasons';
 import { format } from 'date-fns';
 import { it } from 'date-fns/locale';
 import { 
   Shield, UserCheck, UserX, Trash2, Mail, ShieldAlert, MapPin, Calendar, 
   Save, UserPlus, X, Wallet, Plus, Clock, Edit2, Upload, FileText, Eye, 
   Cake, BellRing, Download, Database, HardDriveDownload, CheckCircle2, 
-  Loader2, FileJson, Copy, Check, Info, Scale
+  Loader2, FileJson, Copy, Check, Info, Scale, Sparkles, ArrowRight
 } from 'lucide-react';
 import { SPECIES_LIST } from './Harvests';
 import { cn } from '../lib/utils';
 import { motion, AnimatePresence } from 'motion/react';
 import { authFetch } from '../lib/authSession';
+
+const shiftDateYear = (dateStr: string, deltaYears: number) => {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr;
+  const year = parseInt(dateStr.slice(0, 4), 10);
+  if (isNaN(year)) return dateStr;
+  return `${year + deltaYears}${dateStr.slice(4)}`;
+};
+
+const getSeasonLimitId = (
+  species: string,
+  seasonKey: string,
+  existingId?: string,
+  existingSeason?: string
+) => {
+  const slug = species
+    .split('(')[0]
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '_')
+    .replace(/[^\w]/g, '') || Math.random().toString(36).substr(2, 9);
+  if (existingId && existingSeason === seasonKey) return existingId;
+  if (existingId && !existingSeason && seasonKey === LEGACY_DEFAULT_SEASON) return existingId;
+  const prefix = seasonKey.replace('/', '-');
+  return seasonKey === LEGACY_DEFAULT_SEASON ? slug : `${prefix}_${slug}`;
+};
 
 const safeFormatDate = (dateStr: any, formatStr: string, options?: any) => {
   try {
@@ -41,12 +78,43 @@ const safeFormatDate = (dateStr: any, formatStr: string, options?: any) => {
 
 export function AdminPanel() {
   const { profile: currentUser } = useAuth();
+  const {
+    selectedSeason,
+    setSelectedSeason,
+    systemActiveSeason,
+    availableSeasons,
+    settings,
+    limits: allLimits,
+    huntingTimes: allHuntingTimes,
+    seasonLimits: limits,
+    seasonHuntingTimes: huntingTimes,
+    seasonBounds
+  } = useSeason();
   const [users, setUsers] = useState<UserProfile[]>([]);
-  const [settings, setSettings] = useState<LakeSettings | null>(null);
-  const [huntingTimes, setHuntingTimes] = useState<HuntingTime[]>([]);
+  const [budgetItems, setBudgetItems] = useState<BudgetItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [editingTimeId, setEditingTimeId] = useState<string | null>(null);
   
+  // Settings form controlled state (synced with settings & selectedSeason)
+  const [latInput, setLatInput] = useState<string>('45.5');
+  const [lngInput, setLngInput] = useState<string>('9.5');
+  const [seasonStartInput, setSeasonStartInput] = useState<string>('');
+  const [seasonEndInput, setSeasonEndInput] = useState<string>('');
+  const [activeSeasonDraft, setActiveSeasonDraft] = useState<string>(systemActiveSeason);
+
+  // Next season preparation wizard state
+  const [showNewSeasonWizard, setShowNewSeasonWizard] = useState(false);
+  const [newSeasonKey, setNewSeasonKey] = useState<string>(() => getNextSeasonKey(systemActiveSeason));
+  const [newSeasonStart, setNewSeasonStart] = useState<string>(() => getSeasonStartEnd(getNextSeasonKey(systemActiveSeason)).start);
+  const [newSeasonEnd, setNewSeasonEnd] = useState<string>(() => getSeasonStartEnd(getNextSeasonKey(systemActiveSeason)).end);
+  const [copyQuotasOnNewSeason, setCopyQuotasOnNewSeason] = useState(true);
+  const [copyBudgetOnNewSeason, setCopyBudgetOnNewSeason] = useState(true);
+  const [copyLimitsOnNewSeason, setCopyLimitsOnNewSeason] = useState(true);
+  const [activateImmediately, setActivateImmediately] = useState(false);
+  const [preparingNewSeason, setPreparingNewSeason] = useState(false);
+  const [newSeasonResultMsg, setNewSeasonResultMsg] = useState<string | null>(null);
+  const [cloningSeasonLimits, setCloningSeasonLimits] = useState(false);
+
   const [uploadingPdf, setUploadingPdf] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<'success' | 'error' | null>(null);
   const [pdfInfo, setPdfInfo] = useState<{ exists: boolean, name?: string, size?: number, updatedAt?: string } | null>(null);
@@ -55,8 +123,6 @@ export function AdminPanel() {
   const [logoUploadStatus, setLogoUploadStatus] = useState<'success' | 'error' | null>(null);
   const [logoTimestamp, setLogoTimestamp] = useState<number>(Date.now());
   
-  const [limits, setLimits] = useState<HuntingLimit[]>([]);
-  const [extractingLimits, setExtractingLimits] = useState(false);
   const [cleaningDb, setCleaningDb] = useState(false);
   const [cleanError, setCleanError] = useState<string | null>(null);
   const [cleanSuccess, setCleanSuccess] = useState(false);
@@ -183,26 +249,45 @@ export function AdminPanel() {
     }
   };
 
+  const [extractingLimits, setExtractingLimits] = useState(false);
+
+  useEffect(() => {
+    if (settings) {
+      setLatInput(String(settings.latitude ?? ''));
+      setLngInput(String(settings.longitude ?? ''));
+    }
+  }, [settings?.latitude, settings?.longitude]);
+
+  useEffect(() => {
+    setSeasonStartInput(seasonBounds.start);
+    setSeasonEndInput(seasonBounds.end);
+  }, [seasonBounds.start, seasonBounds.end, selectedSeason]);
+
+  useEffect(() => {
+    setActiveSeasonDraft(systemActiveSeason);
+    const nextSuggested = getNextSeasonKey(systemActiveSeason);
+    setNewSeasonKey(nextSuggested);
+    const bounds = getSeasonStartEnd(nextSuggested, settings);
+    setNewSeasonStart(bounds.start);
+    setNewSeasonEnd(bounds.end);
+  }, [systemActiveSeason]);
+
   useEffect(() => {
     if (currentUser?.role !== 'admin') {
       setLoading(false);
       return;
     }
-    const unsubUsers = subscribeToUsers(setUsers);
-    const unsubSettings = subscribeToSettings((data) => {
-      setSettings(data);
+    const unsubUsers = subscribeToUsers((data) => {
+      setUsers(data);
       setLoading(false);
     });
-    const unsubHuntingTimes = subscribeToHuntingTimes(setHuntingTimes);
-    const unsubLimits = subscribeToHuntingLimits(setLimits);
+    const unsubBudget = subscribeToBudgetItems(setBudgetItems);
     
     checkPdfStatus();
 
     return () => {
       unsubUsers();
-      unsubSettings();
-      unsubHuntingTimes();
-      unsubLimits();
+      unsubBudget();
     };
   }, [currentUser?.role]);
 
@@ -255,6 +340,7 @@ export function AdminPanel() {
   const handleAddUser = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newUser.displayName.trim() || !newUser.email.trim()) return;
+    const quotaVal = newUser.seasonalQuota ?? 0;
     const createdUid = await addUserManually({
       displayName: newUser.displayName.trim(),
       email: newUser.email.trim(),
@@ -263,7 +349,8 @@ export function AdminPanel() {
       role: newUser.role,
       isActive: true,
       assignedDaysOfWeek: newUser.assignedDaysOfWeek || [],
-      seasonalQuota: newUser.seasonalQuota ?? 0
+      seasonalQuota: selectedSeason === systemActiveSeason ? quotaVal : 0,
+      seasonalQuotas: { [selectedSeason]: quotaVal }
     });
     const rawPass = newUser.password?.trim();
     if (rawPass && createdUid) {
@@ -292,15 +379,23 @@ export function AdminPanel() {
   const handleEditUser = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingUser || !editingUser.displayName.trim() || !editingUser.email.trim()) return;
-    await updateUserProfile(editingUser.uid, {
+    const quotaVal = Number(editingUser.seasonalQuota) || 0;
+    const updates: Partial<UserProfile> = {
       displayName: editingUser.displayName.trim(),
       email: editingUser.email.trim(),
       username: editingUser.username?.trim() || '',
       birthDate: editingUser.birthDate?.trim() || '',
       role: editingUser.role,
       assignedDaysOfWeek: editingUser.assignedDaysOfWeek || [],
-      seasonalQuota: editingUser.seasonalQuota ?? 0
-    });
+      seasonalQuotas: {
+        ...(editingUser.seasonalQuotas || {}),
+        [selectedSeason]: quotaVal
+      }
+    };
+    if (selectedSeason === systemActiveSeason) {
+      updates.seasonalQuota = quotaVal;
+    }
+    await updateUserProfile(editingUser.uid, updates);
     const rawPass = editingUser.password?.trim();
     if (rawPass) {
       const pwRes = await authFetch('/api/auth/set-password', {
@@ -341,12 +436,9 @@ export function AdminPanel() {
     const regex = /@(-?\d+\.\d+),(-?\d+\.\d+)/;
     const match = mapsLink.match(regex);
     if (match) {
-      const lat = parseFloat(match[1]);
-      const lng = parseFloat(match[2]);
-      if (settings) {
-        setSettings({ ...settings, latitude: lat, longitude: lng });
-        setMapsLink('');
-      }
+      setLatInput(match[1]);
+      setLngInput(match[2]);
+      setMapsLink('');
     } else {
       setExtractError(true);
       setTimeout(() => setExtractError(false), 5000);
@@ -357,19 +449,210 @@ export function AdminPanel() {
     e.preventDefault();
     if (!settings) return;
     setSaveStatus('saving');
-    const formData = new FormData(e.currentTarget);
-    const updates = {
-      latitude: parseFloat(formData.get('latitude') as string),
-      longitude: parseFloat(formData.get('longitude') as string),
-      seasonStart: formData.get('seasonStart') as string,
-      seasonEnd: formData.get('seasonEnd') as string
+    const parsedLat = parseFloat(latInput);
+    const parsedLng = parseFloat(lngInput);
+    const nextActiveSeason = isValidSeasonKey(activeSeasonDraft) ? activeSeasonDraft : systemActiveSeason;
+    const nextSeasonConfigs: NonNullable<LakeSettings['seasonConfigs']> = {
+      ...(settings.seasonConfigs || {}),
+      [selectedSeason]: {
+        seasonStart: seasonStartInput,
+        seasonEnd: seasonEndInput
+      }
+    };
+    const activeBounds = nextActiveSeason === selectedSeason
+      ? { seasonStart: seasonStartInput, seasonEnd: seasonEndInput }
+      : (() => {
+          const b = getSeasonStartEnd(nextActiveSeason, { ...settings, seasonConfigs: nextSeasonConfigs });
+          return { seasonStart: b.start, seasonEnd: b.end };
+        })();
+
+    const updates: Partial<LakeSettings> = {
+      latitude: isNaN(parsedLat) ? settings.latitude : parsedLat,
+      longitude: isNaN(parsedLng) ? settings.longitude : parsedLng,
+      activeSeason: nextActiveSeason,
+      seasonStart: activeBounds.seasonStart,
+      seasonEnd: activeBounds.seasonEnd,
+      seasonConfigs: nextSeasonConfigs
     };
     try {
+      // If activeSeason changed, sync legacy user.seasonalQuota from each user's per-season map (while preserving previous season)
+      if (nextActiveSeason !== systemActiveSeason) {
+        const userSyncPromises = users.map(u => {
+          const prevVal = getUserQuotaForSeason(u, systemActiveSeason, systemActiveSeason);
+          const targetVal = getUserQuotaForSeason(u, nextActiveSeason, systemActiveSeason);
+          const mergedMap = {
+            ...(u.seasonalQuotas || {}),
+            [systemActiveSeason]: prevVal
+          };
+          if (mergedMap[nextActiveSeason] === undefined) {
+            mergedMap[nextActiveSeason] = targetVal;
+          }
+          return updateUserProfile(u.uid, {
+            seasonalQuotas: mergedMap,
+            seasonalQuota: mergedMap[nextActiveSeason]
+          });
+        });
+        await Promise.all(userSyncPromises);
+      }
       await updateSettings(updates);
       setSaveStatus('success');
       setTimeout(() => setSaveStatus('idle'), 3000);
     } catch (error) {
       setSaveStatus('error');
+    }
+  };
+
+  const handlePrepareNewSeason = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isValidSeasonKey(newSeasonKey)) {
+      alert('Inserisci la stagione nel formato YYYY/YYYY (es. 2027/2028).');
+      return;
+    }
+    if (!newSeasonStart || !newSeasonEnd || newSeasonStart > newSeasonEnd) {
+      alert('Verifica le date di inizio e fine della nuova stagione.');
+      return;
+    }
+
+    setPreparingNewSeason(true);
+    setNewSeasonResultMsg(null);
+    try {
+      const sourceSeason = selectedSeason || systemActiveSeason;
+
+      const sourceBounds = getSeasonStartEnd(sourceSeason, settings);
+      const nextConfigs: NonNullable<LakeSettings['seasonConfigs']> = {
+        ...(settings?.seasonConfigs || {}),
+        [sourceSeason]: settings?.seasonConfigs?.[sourceSeason] || {
+          seasonStart: sourceBounds.start,
+          seasonEnd: sourceBounds.end
+        },
+        [newSeasonKey]: {
+          seasonStart: newSeasonStart,
+          seasonEnd: newSeasonEnd
+        }
+      };
+
+      const settingsPayload: Partial<LakeSettings> = {
+        seasonConfigs: nextConfigs
+      };
+      if (activateImmediately) {
+        settingsPayload.activeSeason = newSeasonKey;
+        settingsPayload.seasonStart = newSeasonStart;
+        settingsPayload.seasonEnd = newSeasonEnd;
+      }
+
+      // 2. Preserve existing quotas & optionally copy into newSeasonKey
+      const userPromises = users.map(u => {
+        const currentQuotas = { ...(u.seasonalQuotas || {}) };
+        if (currentQuotas[systemActiveSeason] === undefined) {
+          currentQuotas[systemActiveSeason] = getUserQuotaForSeason(u, systemActiveSeason, systemActiveSeason);
+        }
+        if (copyQuotasOnNewSeason && currentQuotas[newSeasonKey] === undefined) {
+          currentQuotas[newSeasonKey] = getUserQuotaForSeason(u, sourceSeason, systemActiveSeason);
+        }
+        const updatePayload: Partial<UserProfile> = {
+          seasonalQuotas: currentQuotas
+        };
+        if (activateImmediately) {
+          updatePayload.seasonalQuota = currentQuotas[newSeasonKey] ?? 0;
+        }
+        return updateUserProfile(u.uid, updatePayload);
+      });
+      await Promise.all(userPromises);
+
+      // 3. Optionally clone budget items if none exist yet for newSeasonKey
+      if (copyBudgetOnNewSeason) {
+        const existingTargetBudget = getBudgetItemsForSeason(budgetItems, newSeasonKey);
+        if (existingTargetBudget.length === 0) {
+          const sourceBudget = getBudgetItemsForSeason(budgetItems, sourceSeason);
+          await Promise.all(
+            sourceBudget.map(b =>
+              addBudgetItem({
+                label: b.label,
+                amount: b.amount,
+                type: b.type || 'uscita',
+                season: newSeasonKey
+              })
+            )
+          );
+        }
+      }
+
+      // 4. Optionally clone hunting limits & hunting times if none exist explicitly yet for newSeasonKey
+      if (copyLimitsOnNewSeason) {
+        if (!hasExplicitLimitsForSeason(allLimits, newSeasonKey)) {
+          const sourceLimits = getLimitsForSeason(allLimits, sourceSeason);
+          await Promise.all(
+            sourceLimits.map(l =>
+              saveHuntingLimit({
+                id: getSeasonLimitId(l.species, newSeasonKey),
+                species: l.species,
+                dailyLimit: l.dailyLimit,
+                seasonalLimit: l.seasonalLimit,
+                huntingPeriod: l.huntingPeriod || '',
+                notes: l.notes || '',
+                isDeroga: l.isDeroga,
+                season: newSeasonKey,
+                updatedAt: new Date().toISOString()
+              })
+            )
+          );
+        }
+
+        const existingTargetTimes = getHuntingTimesForSeason(allHuntingTimes, newSeasonKey);
+        if (existingTargetTimes.length === 0) {
+          const sourceTimes = getHuntingTimesForSeason(allHuntingTimes, sourceSeason);
+          const sourceStartY = parseInt(sourceSeason.slice(0, 4), 10);
+          const targetStartY = parseInt(newSeasonKey.slice(0, 4), 10);
+          const deltaYears = !isNaN(sourceStartY) && !isNaN(targetStartY) ? targetStartY - sourceStartY : 1;
+          await Promise.all(
+            sourceTimes.map(t =>
+              addHuntingTime({
+                startDate: shiftDateYear(t.startDate, deltaYears),
+                endDate: shiftDateYear(t.endDate, deltaYears),
+                startTime: t.startTime,
+                endTime: t.endTime,
+                season: newSeasonKey
+              })
+            )
+          );
+        }
+      }
+
+      await updateSettings(settingsPayload);
+      setSelectedSeason(newSeasonKey);
+      setShowNewSeasonWizard(false);
+      setNewSeasonResultMsg(
+        activateImmediately
+          ? `Stagione ${newSeasonKey} creata e attivata su tutto il portale (stagioni precedenti conservate).`
+          : `Stagione ${newSeasonKey} preparata in bozza! Puoi configurare quote, budget, limiti e orari senza cambiare la vista dei Quotisti (${systemActiveSeason}).`
+      );
+      setTimeout(() => setNewSeasonResultMsg(null), 9000);
+    } catch (err: any) {
+      console.error('Errore preparazione stagione:', err);
+      alert('Errore durante la preparazione della nuova stagione: ' + (err?.message || 'Errore sconosciuto'));
+    } finally {
+      setPreparingNewSeason(false);
+    }
+  };
+
+  const handleMaterializeSeasonLimits = async () => {
+    setCloningSeasonLimits(true);
+    try {
+      await Promise.all(
+        limits.map(l =>
+          saveHuntingLimit({
+            ...l,
+            id: getSeasonLimitId(l.species, selectedSeason, l.id, l.season),
+            season: selectedSeason,
+            updatedAt: new Date().toISOString()
+          })
+        )
+      );
+    } catch (err) {
+      console.error('Error cloning season limits:', err);
+      alert('Errore durante la creazione dei limiti dedicati alla stagione.');
+    } finally {
+      setCloningSeasonLimits(false);
     }
   };
 
@@ -471,24 +754,16 @@ export function AdminPanel() {
     if (!extractedProspect) return;
     setSaveStatus('saving');
     try {
-      // 1. Create a map of existing limits by normalized name if needed, 
-      // but we'll just use a smarter ID generation to ensure overrides.
       const promises = extractedProspect.map(p => {
-        // More robust normalization for ID: trim, lowercase, remove everything in parentheses, then slugify.
-        const normalizedName = p.species
-          ?.split('(')[0] // Remove scientific names in parentheses
-          .trim()
-          .toLowerCase()
-          .replace(/\s+/g, '_')
-          .replace(/[^\w]/g, '') || Math.random().toString(36).substr(2, 9);
-          
+        const cleanSpecies = p.species?.split('(')[0].trim() || 'Sconosciuta';
         return saveHuntingLimit({
-          id: normalizedName,
-          species: p.species?.split('(')[0].trim() || 'Sconosciuta',
+          id: getSeasonLimitId(cleanSpecies, selectedSeason),
+          species: cleanSpecies,
           dailyLimit: p.dailyLimit || 0,
           seasonalLimit: p.seasonalLimit || 0,
           huntingPeriod: p.huntingPeriod || '',
           notes: p.notes || '',
+          season: selectedSeason,
           updatedAt: new Date().toISOString()
         });
       });
@@ -509,8 +784,8 @@ export function AdminPanel() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          seasonStart: settings?.seasonStart,
-          seasonEnd: settings?.seasonEnd
+          seasonStart: seasonBounds.start,
+          seasonEnd: seasonBounds.end
         })
       });
       const data = await response.json();
@@ -539,7 +814,8 @@ export function AdminPanel() {
             startDate: time.startDate,
             endDate: time.endDate,
             startTime: time.startTime,
-            endTime: time.endTime
+            endTime: time.endTime,
+            season: selectedSeason
           });
         }
         return Promise.resolve();
@@ -570,7 +846,13 @@ export function AdminPanel() {
   const handleUpdateLimit = async () => {
     if (!limitDraft) return;
     try {
-      await saveHuntingLimit(limitDraft);
+      const targetId = getSeasonLimitId(limitDraft.species, selectedSeason, limitDraft.id, limitDraft.season);
+      await saveHuntingLimit({
+        ...limitDraft,
+        id: targetId,
+        season: selectedSeason,
+        updatedAt: new Date().toISOString()
+      });
       setEditingLimitId(null);
       setLimitDraft(null);
     } catch (error) {
@@ -606,21 +888,20 @@ export function AdminPanel() {
       }
     });
 
-    const defaultPeriod = settings?.seasonStart && settings?.seasonEnd 
-      ? `${safeFormatDate(settings.seasonStart, 'dd/MM/yyyy')} - ${safeFormatDate(settings.seasonEnd, 'dd/MM/yyyy')}` 
-      : '15/09 - 31/01';
+    const defaultPeriod = `${safeFormatDate(seasonBounds.start, 'dd/MM/yyyy')} - ${safeFormatDate(seasonBounds.end, 'dd/MM/yyyy')}`;
 
     // Ensure Moriglione is always present in deroga
     if (!seen.has('moriglione')) {
       const existingMoriglione = limits.find(l => (l.species || '').toLowerCase().trim() === 'moriglione');
       list.push(existingMoriglione ? { ...existingMoriglione, isDeroga: true } : {
-        id: 'moriglione_deroga',
+        id: getSeasonLimitId('Moriglione', selectedSeason),
         species: 'Moriglione',
         dailyLimit: 4,
         seasonalLimit: 4,
         huntingPeriod: defaultPeriod,
         notes: 'Deroga ATC',
         isDeroga: true,
+        season: selectedSeason,
         updatedAt: new Date().toISOString()
       });
       seen.add('moriglione');
@@ -630,20 +911,21 @@ export function AdminPanel() {
     if (!seen.has('pavoncella')) {
       const existingPavoncella = limits.find(l => (l.species || '').toLowerCase().trim() === 'pavoncella');
       list.push(existingPavoncella ? { ...existingPavoncella, isDeroga: true } : {
-        id: 'pavoncella_deroga',
+        id: getSeasonLimitId('Pavoncella', selectedSeason),
         species: 'Pavoncella',
         dailyLimit: 2,
         seasonalLimit: 2,
         huntingPeriod: defaultPeriod,
         notes: 'Deroga ATC',
         isDeroga: true,
+        season: selectedSeason,
         updatedAt: new Date().toISOString()
       });
       seen.add('pavoncella');
     }
 
     return list.sort((a, b) => a.species.localeCompare(b.species));
-  }, [limits, settings]);
+  }, [limits, seasonBounds, selectedSeason]);
 
   const candidateSpecies = React.useMemo(() => {
     const inDeroga = new Set(derogaLimits.map(l => canonicalizeSpecies(l.species).toLowerCase().trim()));
@@ -660,13 +942,16 @@ export function AdminPanel() {
     setSavingDerogaId(limit.id);
     try {
       const draft = derogaDrafts[limit.id];
+      const targetId = getSeasonLimitId(limit.species, selectedSeason, limit.id, limit.season);
       const updatedLimit: HuntingLimit = {
         ...limit,
+        id: targetId,
         seasonalLimit: draft?.seasonalLimit !== undefined ? draft.seasonalLimit : (typeof limit.seasonalLimit === 'number' ? limit.seasonalLimit : 0),
         dailyLimit: draft?.dailyLimit !== undefined ? draft.dailyLimit : (typeof limit.dailyLimit === 'number' ? limit.dailyLimit : 0),
         huntingPeriod: draft?.huntingPeriod !== undefined ? draft.huntingPeriod : (limit.huntingPeriod || ''),
         notes: draft?.notes !== undefined ? draft.notes : (limit.notes || 'Deroga ATC'),
         isDeroga: true,
+        season: selectedSeason,
         updatedAt: new Date().toISOString()
       };
       await saveHuntingLimit(updatedLimit);
@@ -685,9 +970,12 @@ export function AdminPanel() {
   const handleRemoveFromDeroga = async (limit: HuntingLimit) => {
     if (!window.confirm(`Rimuovere "${limit.species}" dall'elenco delle specie in deroga?`)) return;
     try {
+      const targetId = getSeasonLimitId(limit.species, selectedSeason, limit.id, limit.season);
       const updated: HuntingLimit = {
         ...limit,
+        id: targetId,
         isDeroga: false,
+        season: selectedSeason,
         notes: (limit.notes || '').replace(/deroga\s*atc/gi, '').trim(),
         updatedAt: new Date().toISOString()
       };
@@ -708,11 +996,9 @@ export function AdminPanel() {
     setIsAddingDeroga(true);
     try {
       const existing = limits.find(l => l.species.toLowerCase().trim() === chosen.toLowerCase().trim());
-      const id = existing ? existing.id : chosen.toLowerCase().replace(/\s+/g, '_').replace(/[^\w]/g, '') || Math.random().toString(36).substr(2, 9);
+      const id = getSeasonLimitId(chosen, selectedSeason, existing?.id, existing?.season);
 
-      const defaultPeriod = settings?.seasonStart && settings?.seasonEnd 
-        ? `${safeFormatDate(settings.seasonStart, 'dd/MM/yyyy')} - ${safeFormatDate(settings.seasonEnd, 'dd/MM/yyyy')}` 
-        : '15/09 - 31/01';
+      const defaultPeriod = `${safeFormatDate(seasonBounds.start, 'dd/MM/yyyy')} - ${safeFormatDate(seasonBounds.end, 'dd/MM/yyyy')}`;
 
       const toSave: HuntingLimit = {
         id,
@@ -722,6 +1008,7 @@ export function AdminPanel() {
         huntingPeriod: newDerogaPeriod.trim() || (existing?.huntingPeriod || defaultPeriod),
         notes: newDerogaNotes.trim() || 'Deroga ATC',
         isDeroga: true,
+        season: selectedSeason,
         updatedAt: new Date().toISOString()
       };
 
@@ -826,9 +1113,14 @@ export function AdminPanel() {
       </div>
 
       <section className="card-polish !p-0 overflow-hidden shadow-sm">
-        <div className="p-4 sm:p-6 border-b border-slate-100 bg-off-white/50">
-          <h2 className="text-sm font-bold text-slate-gray uppercase tracking-widest mb-0.5">Gestione Utenti</h2>
-          <p className="text-[10px] text-slate-400 font-medium uppercase tracking-wider">Gestisci ruoli, attivazioni e giornate fisse.</p>
+        <div className="p-4 sm:p-6 border-b border-slate-100 bg-off-white/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-bold text-slate-gray uppercase tracking-widest mb-0.5">Gestione Utenti • Stagione {selectedSeason}</h2>
+            <p className="text-[10px] text-slate-400 font-medium uppercase tracking-wider">Gestisci ruoli, attivazioni, quote stagionali e giornate fisse.</p>
+          </div>
+          <span className="text-[10px] font-bold text-lake-green bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded whitespace-nowrap self-start sm:self-center">
+            Attiva portale: {systemActiveSeason}
+          </span>
         </div>
         <div className="overflow-x-auto scrollbar-hide">
           <table className="w-full text-left min-w-[320px]">
@@ -838,7 +1130,7 @@ export function AdminPanel() {
                 <th className="px-3 sm:px-6 py-3 text-center hidden sm:table-cell">Stato</th>
                 <th className="px-3 sm:px-6 py-3">Ruolo</th>
                 <th className="px-3 sm:px-6 py-3 hidden xl:table-cell">Data Nascita</th>
-                <th className="px-3 sm:px-6 py-3 hidden lg:table-cell">Quota (€)</th>
+                <th className="px-3 sm:px-6 py-3 hidden lg:table-cell">Quota {selectedSeason} (€)</th>
                 <th className="px-3 sm:px-6 py-3 hidden md:table-cell">Giorno Fisso</th>
                 <th className="px-3 sm:px-6 py-3 text-right">Azioni</th>
               </tr>
@@ -894,15 +1186,20 @@ export function AdminPanel() {
                     )}
                   </td>
                   <td className="px-3 sm:px-6 py-3 whitespace-nowrap hidden lg:table-cell">
-                    <span className="text-[10px] font-bold text-slate-600">
-                      {user.role === 'socio' ? (
-                        <span className="text-slate-400 font-medium italic">Nessuna (Socio)</span>
-                      ) : user.seasonalQuota ? (
-                        `€${user.seasonalQuota.toLocaleString()}`
-                      ) : (
-                        <span className="text-slate-300 font-medium italic">Non impostata</span>
-                      )}
-                    </span>
+                    {(() => {
+                      const seasonQuotaVal = getUserQuotaForSeason(user, selectedSeason, systemActiveSeason);
+                      return (
+                        <span className="text-[10px] font-bold text-slate-600 tabular-nums">
+                          {user.role === 'socio' ? (
+                            <span className="text-slate-400 font-medium italic">Nessuna (Socio)</span>
+                          ) : seasonQuotaVal > 0 ? (
+                            `€${seasonQuotaVal.toLocaleString()}`
+                          ) : (
+                            <span className="text-slate-300 font-medium italic">Non impostata</span>
+                          )}
+                        </span>
+                      );
+                    })()}
                   </td>
                   <td className="px-3 sm:px-6 py-3 whitespace-nowrap hidden md:table-cell">
                     <div className="flex gap-1">
@@ -958,7 +1255,11 @@ export function AdminPanel() {
                       </button>
                       <button 
                          onClick={() => {
-                           setEditingUser({ ...user, password: '' });
+                           setEditingUser({
+                             ...user,
+                             seasonalQuota: getUserQuotaForSeason(user, selectedSeason, systemActiveSeason),
+                             password: ''
+                           });
                            setShowEditModal(true);
                          }}
                          className="p-1 text-slate-300 hover:text-lake-green"
@@ -975,22 +1276,168 @@ export function AdminPanel() {
       </section>
 
       {settings && (
-        <section className="card-polish !border-t-lake-green">
-          <div className="flex items-center justify-between mb-6">
+        <section className="card-polish !border-t-lake-green space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <Shield size={18} className="text-lake-green" />
               <h2 className="text-lg font-bold text-slate-gray uppercase tracking-widest">Configurazione Lago & Stagione</h2>
             </div>
-            {saveStatus === 'success' && (
-              <span className="text-[0.6rem] font-black text-emerald-600 bg-emerald-50 px-3 py-1 rounded border border-emerald-100 flex items-center gap-1">
-                <Shield size={10} /> IMPOSTAZIONI SALVATE CON SUCCESSO
-              </span>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {saveStatus === 'success' && (
+                <span className="text-[0.6rem] font-black text-emerald-600 bg-emerald-50 px-3 py-1 rounded border border-emerald-100 flex items-center gap-1">
+                  <Shield size={10} /> IMPOSTAZIONI SALVATE CON SUCCESSO
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowNewSeasonWizard(!showNewSeasonWizard)}
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-accent-gold/15 hover:bg-accent-gold/25 text-amber-900 border border-accent-gold/40 font-bold text-xs transition-all cursor-pointer whitespace-nowrap"
+              >
+                <Sparkles size={14} className="text-amber-700" />
+                <span>{showNewSeasonWizard ? 'Chiudi Preparazione Stagione' : `Prepara Nuova Stagione (${newSeasonKey})`}</span>
+              </button>
+            </div>
           </div>
 
-          <div className="mb-8 p-4 bg-off-white rounded border border-slate-100">
+          {newSeasonResultMsg && (
+            <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2">
+              <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
+              <span>{newSeasonResultMsg}</span>
+            </div>
+          )}
+
+          {showNewSeasonWizard && (
+            <form onSubmit={handlePrepareNewSeason} className="p-5 bg-amber-50/60 border border-amber-200 rounded-xl space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-xs font-black text-amber-900 uppercase tracking-widest flex items-center gap-2">
+                    <Sparkles size={15} className="text-amber-700" /> Prepara / Attiva Prossima Stagione Venatoria
+                  </h3>
+                  <p className="text-[11px] text-amber-900/80 mt-1 leading-relaxed">
+                    Crea una nuova stagione separata senza modificare alcun dato, quota, bilancio, limite o cattura della stagione <strong>{systemActiveSeason}</strong> e precedenti.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="space-y-1.5">
+                  <label className="text-[0.6rem] font-black text-amber-900/80 uppercase tracking-widest">Chiave Stagione (YYYY/YYYY)</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="es. 2027/2028"
+                    value={newSeasonKey}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setNewSeasonKey(val);
+                      if (isValidSeasonKey(val)) {
+                        const b = getSeasonStartEnd(val, settings);
+                        setNewSeasonStart(b.start);
+                        setNewSeasonEnd(b.end);
+                      }
+                    }}
+                    className="w-full bg-white border border-amber-200 rounded px-3 py-2 text-sm font-bold text-slate-900 outline-none focus:border-lake-green tabular-nums"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-[0.6rem] font-black text-amber-900/80 uppercase tracking-widest">Data Apertura</label>
+                  <input
+                    type="date"
+                    required
+                    value={newSeasonStart}
+                    onChange={(e) => setNewSeasonStart(e.target.value)}
+                    className="w-full bg-white border border-amber-200 rounded px-3 py-2 text-sm font-bold text-slate-900 outline-none focus:border-lake-green"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-[0.6rem] font-black text-amber-900/80 uppercase tracking-widest">Data Chiusura</label>
+                  <input
+                    type="date"
+                    required
+                    value={newSeasonEnd}
+                    onChange={(e) => setNewSeasonEnd(e.target.value)}
+                    className="w-full bg-white border border-amber-200 rounded px-3 py-2 text-sm font-bold text-slate-900 outline-none focus:border-lake-green"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs text-slate-800">
+                <label className="flex items-start gap-2.5 p-2.5 bg-white rounded-lg border border-amber-100 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={copyQuotasOnNewSeason}
+                    onChange={(e) => setCopyQuotasOnNewSeason(e.target.checked)}
+                    className="mt-0.5 accent-lake-green"
+                  />
+                  <span>
+                    <strong className="block text-[11px]">Copia quote cacciatori da {selectedSeason}</strong>
+                    <span className="text-[10px] text-slate-500">Salva le quote storiche di {systemActiveSeason} e precompila la nuova stagione.</span>
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-2.5 p-2.5 bg-white rounded-lg border border-amber-100 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={copyBudgetOnNewSeason}
+                    onChange={(e) => setCopyBudgetOnNewSeason(e.target.checked)}
+                    className="mt-0.5 accent-lake-green"
+                  />
+                  <span>
+                    <strong className="block text-[11px]">Copia voci budget preventivo</strong>
+                    <span className="text-[10px] text-slate-500">Duplica le spese previste (es. affitto, spese fisse) nella nuova stagione.</span>
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-2.5 p-2.5 bg-white rounded-lg border border-amber-100 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={copyLimitsOnNewSeason}
+                    onChange={(e) => setCopyLimitsOnNewSeason(e.target.checked)}
+                    className="mt-0.5 accent-lake-green"
+                  />
+                  <span>
+                    <strong className="block text-[11px]">Copia limiti di carniere e orari</strong>
+                    <span className="text-[10px] text-slate-500">Crea una copia indipendente modificabile con il nuovo PDF venatorio.</span>
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-2.5 p-2.5 bg-white rounded-lg border border-emerald-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={activateImmediately}
+                    onChange={(e) => setActivateImmediately(e.target.checked)}
+                    className="mt-0.5 accent-lake-green"
+                  />
+                  <span>
+                    <strong className="block text-[11px] text-lake-green">Attiva subito per tutto il portale</strong>
+                    <span className="text-[10px] text-slate-500">Lascia deselezionato per prepararla in anticipo senza cambiare la vista dei Quotisti.</span>
+                  </span>
+                </label>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowNewSeasonWizard(false)}
+                  className="px-4 py-2 rounded-lg text-xs font-bold text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 cursor-pointer"
+                >
+                  Annulla
+                </button>
+                <button
+                  type="submit"
+                  disabled={preparingNewSeason}
+                  className="px-5 py-2 rounded-lg text-xs font-black uppercase tracking-wider bg-lake-green text-accent-gold hover:bg-lake-green/90 shadow-sm flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                >
+                  {preparingNewSeason ? <Loader2 size={14} className="animate-spin" /> : <ArrowRight size={14} />}
+                  <span>{preparingNewSeason ? 'Creazione...' : (activateImmediately ? `Crea e Attiva ${newSeasonKey}` : `Prepara ${newSeasonKey} in Bozza`)}</span>
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="p-4 bg-off-white rounded border border-slate-100">
             <label className="text-[0.65rem] font-black text-slate-400 uppercase tracking-widest block mb-2">Estrai da Google Maps</label>
-          <div className="flex flex-col sm:flex-row gap-2">
+            <div className="flex flex-col sm:flex-row gap-2">
               <input 
                 type="text"
                 placeholder="Incolla qui il link di Google Maps..."
@@ -999,6 +1446,7 @@ export function AdminPanel() {
                 className="flex-1 bg-white border border-slate-200 rounded px-3 py-2 text-sm font-medium text-slate-gray outline-none focus:border-lake-green"
               />
               <button 
+                type="button"
                 onClick={extractCoords}
                 className="bg-slate-700 text-white font-black text-[0.6rem] uppercase tracking-widest px-4 py-3 sm:py-2 rounded shadow hover:bg-slate-800 transition-all whitespace-nowrap"
               >
@@ -1020,7 +1468,8 @@ export function AdminPanel() {
                 name="latitude"
                 type="number"
                 step="any"
-                defaultValue={settings.latitude}
+                value={latInput}
+                onChange={(e) => setLatInput(e.target.value)}
                 className="w-full bg-off-white border border-slate-200 rounded px-3 py-2 text-sm font-bold text-slate-gray outline-none focus:border-lake-green"
               />
             </div>
@@ -1032,37 +1481,56 @@ export function AdminPanel() {
                 name="longitude"
                 type="number"
                 step="any"
-                defaultValue={settings.longitude}
+                value={lngInput}
+                onChange={(e) => setLngInput(e.target.value)}
                 className="w-full bg-off-white border border-slate-200 rounded px-3 py-2 text-sm font-bold text-slate-gray outline-none focus:border-lake-green"
               />
             </div>
             <div className="space-y-2">
               <label className="text-[0.65rem] font-black text-slate-400 uppercase tracking-widest flex items-center gap-1">
-                <Calendar size={10} /> Inizio Stagione
+                <Shield size={10} /> Stagione Attiva Portale (Quotisti)
+              </label>
+              <select
+                value={activeSeasonDraft}
+                onChange={(e) => setActiveSeasonDraft(e.target.value)}
+                className="w-full bg-off-white border border-slate-200 rounded px-3 py-2 text-sm font-bold text-lake-green outline-none focus:border-lake-green tabular-nums"
+              >
+                {Array.from(new Set([systemActiveSeason, ...availableSeasons])).sort((a, b) => b.localeCompare(a)).map(s => (
+                  <option key={s} value={s}>
+                    {s}{s === systemActiveSeason ? ' (Attualmente attiva)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-2">
+              <label className="text-[0.65rem] font-black text-slate-400 uppercase tracking-widest flex items-center gap-1">
+                <Calendar size={10} /> Inizio Stagione ({selectedSeason})
               </label>
               <input 
                 name="seasonStart"
                 type="date"
-                defaultValue={settings.seasonStart}
+                value={seasonStartInput}
+                onChange={(e) => setSeasonStartInput(e.target.value)}
                 className="w-full bg-off-white border border-slate-200 rounded px-3 py-2 text-sm font-bold text-slate-900 outline-none focus:border-lake-green"
               />
             </div>
             <div className="space-y-2">
               <label className="text-[0.65rem] font-black text-slate-400 uppercase tracking-widest flex items-center gap-1">
-                <Calendar size={10} /> Fine Stagione
+                <Calendar size={10} /> Fine Stagione ({selectedSeason})
               </label>
               <input 
                 name="seasonEnd"
                 type="date"
-                defaultValue={settings.seasonEnd}
+                value={seasonEndInput}
+                onChange={(e) => setSeasonEndInput(e.target.value)}
                 className="w-full bg-off-white border border-slate-200 rounded px-3 py-2 text-sm font-bold text-slate-900 outline-none focus:border-lake-green"
               />
             </div>
-            <div className="lg:col-start-3 md:col-start-2">
+            <div className="flex items-end">
               <button 
                 type="submit"
                 disabled={saveStatus === 'saving'}
-                className="w-full bg-lake-green text-accent-gold font-black text-[0.6rem] uppercase tracking-widest py-3 rounded shadow hover:bg-opacity-90 transition-all flex items-center justify-center gap-2 disabled:opacity-50"
+                className="w-full bg-lake-green text-accent-gold font-black text-[0.6rem] uppercase tracking-widest py-3 rounded shadow hover:bg-opacity-90 transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
               >
                 <Save size={14} /> {saveStatus === 'saving' ? 'Salvataggio...' : 'Salva Impostazioni'}
               </button>
@@ -1194,24 +1662,27 @@ export function AdminPanel() {
 
         {/* AI Limit Extraction */}
         <div className="mt-8 p-6 bg-slate-50 rounded-xl border border-slate-200">
-          <div className="flex items-center justify-between mb-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
             <div>
-              <h3 className="text-sm font-bold text-slate-800">Limiti di Carniere</h3>
-              <p className="text-[10px] text-slate-500 uppercase font-black tracking-widest mt-1">Configurazione specie e prelievi massimi</p>
+              <h3 className="text-sm font-bold text-slate-800">Limiti di Carniere • Stagione {selectedSeason}</h3>
+              <p className="text-[10px] text-slate-500 uppercase font-black tracking-widest mt-1">Configurazione specie e prelievi massimi per {selectedSeason}</p>
             </div>
-            <div className="flex gap-2 items-center relative">
-              {limits.length > 0 && (
+            <div className="flex gap-2 items-center relative flex-wrap">
+              {limits.length > 0 && hasExplicitLimitsForSeason(allLimits, selectedSeason) && (
                 <div className="flex items-center gap-2">
                   {showCleanConfirm ? (
                     <div className="flex items-center gap-2 bg-rose-50 p-1 rounded-lg border border-rose-200">
-                      <span className="text-[9px] font-bold text-rose-600 px-2 uppercase">Sicuro?</span>
+                      <span className="text-[9px] font-bold text-rose-600 px-2 uppercase">Sicuro ({selectedSeason})?</span>
                       <button 
                         onClick={async () => {
                           setCleaningDb(true);
                           setCleanError(null);
                           setShowCleanConfirm(false);
                           try {
-                            await clearAllHuntingLimits();
+                            const toDelete = allLimits.filter(l =>
+                              l.season === selectedSeason || (!l.season && selectedSeason === LEGACY_DEFAULT_SEASON)
+                            );
+                            await Promise.all(toDelete.map(l => deleteHuntingLimit(l.id)));
                             setCleanSuccess(true);
                             setTimeout(() => setCleanSuccess(false), 3000);
                           } catch (err: any) {
@@ -1252,7 +1723,7 @@ export function AdminPanel() {
                       ) : (
                         <Trash2 size={12} />
                       )}
-                      {cleaningDb ? 'Pulizia...' : cleanSuccess ? 'Vuoto!' : 'Svuota Tutto'}
+                      {cleaningDb ? 'Pulizia...' : cleanSuccess ? 'Vuoto!' : `Svuota ${selectedSeason}`}
                     </button>
                   )}
                 </div>
@@ -1281,6 +1752,22 @@ export function AdminPanel() {
             </button>
           </div>
         </div>
+
+          {!hasExplicitLimitsForSeason(allLimits, selectedSeason) && limits.length > 0 && (
+            <div className="mb-4 p-3 rounded-lg bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-900">
+              <span>
+                La stagione <strong>{selectedSeason}</strong> sta visualizzando i limiti base condivisi. Puoi creare una copia dedicata per modificarli senza alterare le altre stagioni.
+              </span>
+              <button
+                type="button"
+                onClick={handleMaterializeSeasonLimits}
+                disabled={cloningSeasonLimits}
+                className="px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                {cloningSeasonLimits ? 'Creazione...' : `Crea copia dedicata per ${selectedSeason}`}
+              </button>
+            </div>
+          )}
 
           {cleanError && (
              <div className="p-3 bg-rose-50 text-rose-600 rounded-lg text-[10px] font-bold uppercase mb-4">
@@ -1725,21 +2212,21 @@ export function AdminPanel() {
         <div className="flex items-center justify-between mb-6 flex-wrap gap-4">
           <div className="flex items-center gap-2">
             <Clock size={18} className="text-accent-gold" />
-            <h2 className="text-lg font-bold text-slate-gray uppercase tracking-widest">Orari e Periodi di Caccia</h2>
+            <h2 className="text-lg font-bold text-slate-gray uppercase tracking-widest">Orari e Periodi di Caccia • {selectedSeason}</h2>
           </div>
           <div className="flex gap-2 items-center relative flex-wrap">
             {huntingTimes.length > 0 && (
               <div className="flex items-center gap-2">
                 {showCleanTimesConfirm ? (
                   <div className="flex items-center gap-2 bg-rose-50 p-1 rounded-lg border border-rose-200">
-                    <span className="text-[9px] font-bold text-rose-600 px-2 uppercase">Sicuro?</span>
+                    <span className="text-[9px] font-bold text-rose-600 px-2 uppercase">Sicuro ({selectedSeason})?</span>
                     <button 
                       onClick={async () => {
                         setCleaningTimesDb(true);
                         setCleanTimesDbError(null);
                         setShowCleanTimesConfirm(false);
                         try {
-                          await clearAllHuntingTimes();
+                          await Promise.all(huntingTimes.map(t => deleteHuntingTime(t.id)));
                           setCleanTimesSuccess(true);
                           setTimeout(() => setCleanTimesSuccess(false), 3000);
                         } catch (err: any) {
@@ -1780,7 +2267,7 @@ export function AdminPanel() {
                     ) : (
                       <Trash2 size={12} />
                     )}
-                    {cleaningTimesDb ? 'Pulizia...' : cleanTimesSuccess ? 'Vuoto!' : 'Svuota Tutto'}
+                    {cleaningTimesDb ? 'Pulizia...' : cleanTimesSuccess ? 'Vuoto!' : `Svuota ${selectedSeason}`}
                   </button>
                 )}
               </div>
@@ -1958,10 +2445,10 @@ export function AdminPanel() {
                 onClick={async () => {
                   if (!newTime.startDate || !newTime.endDate || !newTime.startTime || !newTime.endTime) return;
                   if (editingTimeId) {
-                    await updateHuntingTime(editingTimeId, newTime);
+                    await updateHuntingTime(editingTimeId, { ...newTime, season: selectedSeason });
                     setEditingTimeId(null);
                   } else {
-                    await addHuntingTime(newTime);
+                    await addHuntingTime({ ...newTime, season: selectedSeason });
                   }
                   setNewTime({ startDate: '', endDate: '', startTime: '06:00', endTime: '19:00' });
                 }}
@@ -2271,7 +2758,7 @@ export function AdminPanel() {
 
                 <div className="space-y-2">
                   <label className="text-[0.65rem] font-black text-slate-400 uppercase tracking-widest flex items-center gap-2">
-                    <Wallet size={12} /> Quota Stagionale (€)
+                    <Wallet size={12} /> Quota Stagione {selectedSeason} (€)
                   </label>
                   <input 
                     type="number"
@@ -2280,7 +2767,7 @@ export function AdminPanel() {
                     className="w-full bg-off-white border border-slate-200 rounded px-4 py-3 text-sm font-bold text-slate-900 outline-none focus:border-lake-green"
                     placeholder="Es. 3500"
                   />
-                  <p className="text-[9px] text-slate-400 italic font-medium tracking-tight">Verrà utilizzata come valore di riferimento per il calcolo del saldo.</p>
+                  <p className="text-[9px] text-slate-400 italic font-medium tracking-tight">Verrà salvata per la stagione {selectedSeason} come riferimento per il calcolo del saldo.</p>
                 </div>
 
                 <div className="space-y-2">
@@ -2437,7 +2924,7 @@ export function AdminPanel() {
 
               <div className="space-y-2">
                 <label className="text-[0.65rem] font-black text-slate-400 uppercase tracking-widest flex items-center gap-2">
-                  <Wallet size={12} /> Quota Stagionale (€)
+                  <Wallet size={12} /> Quota Stagione {selectedSeason} (€)
                 </label>
                 <input 
                   type="number"

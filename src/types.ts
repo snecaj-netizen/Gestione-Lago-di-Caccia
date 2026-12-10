@@ -12,6 +12,7 @@ export interface UserProfile {
   birthDate?: string; // YYYY-MM-DD
   fontSize?: number; // User font zoom percentage (default: 100)
   seasonalQuota?: number;
+  seasonalQuotas?: Record<string, number>; // Map of seasonKey (e.g. '2026/2027') -> quota in €
   bio?: string;
   location?: string;
   photoURL?: string;
@@ -35,11 +36,18 @@ export interface HuntingPhoto {
   caption?: string; // Legacy field
 }
 
+export interface SeasonDateConfig {
+  seasonStart: string;
+  seasonEnd: string;
+}
+
 export interface LakeSettings {
   latitude: number;
   longitude: number;
   seasonStart: string;
   seasonEnd: string;
+  activeSeason?: string;
+  seasonConfigs?: Record<string, SeasonDateConfig>;
   weekdaySeasonQuotas?: Record<number, number>;
 }
 
@@ -49,6 +57,7 @@ export interface HuntingTime {
   endDate: string;
   startTime: string;
   endTime: string;
+  season?: string;
 }
 
 export interface HuntingDay {
@@ -75,6 +84,7 @@ export interface Transaction {
   payerName?: string;
   memberUid?: string;
   memberName?: string;
+  season?: string;
 }
 
 export interface Harvest {
@@ -91,6 +101,7 @@ export interface BudgetItem {
   label: string;
   amount: number;
   type: 'entrata' | 'uscita';
+  season?: string;
 }
 
 export interface Recipe {
@@ -157,6 +168,7 @@ export interface HuntingLimit {
   huntingPeriod?: string;
   notes?: string;
   isDeroga?: boolean;
+  season?: string;
   updatedAt: string;
 }
 
@@ -165,6 +177,7 @@ export interface TesserinoEntry {
   date: string; // YYYY-MM-DD
   species: string;
   count: number;
+  season?: string;
   createdAt: string;
 }
 

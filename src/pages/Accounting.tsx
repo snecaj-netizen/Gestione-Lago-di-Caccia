@@ -6,20 +6,28 @@ import {
   subscribeToTransactions, 
   subscribeToHuntingDays,
   subscribeToUsers,
-  subscribeToSettings,
-  updateSettings,
   subscribeToBudgetItems,
   addBudgetItem,
   updateBudgetItem,
   deleteBudgetItem,
   updateUserProfile
 } from '../services';
-import { Transaction, HuntingDay, UserProfile, LakeSettings, BudgetItem } from '../types';
+import { Transaction, HuntingDay, UserProfile, BudgetItem } from '../types';
 import { useAuth } from '../contexts/AuthContext';
+import { useSeason } from '../contexts/SeasonContext';
+import {
+  getBudgetItemsForSeason,
+  getDefaultDateForSeason,
+  getPreviousSeasonKey,
+  getSeasonKeyFromDate,
+  getSeasonStartEnd,
+  getTransactionSeason,
+  getUserQuotaForSeason
+} from '../lib/seasons';
 import { 
   Plus, Wallet, TrendingUp, TrendingDown, ArrowUpRight, ArrowDownRight, X, 
   User as UserIcon, Calendar as CalendarIcon, Settings, ChevronRight, CheckCircle2, 
-  BarChart3, Target, PieChart, Trash2, Edit2, Save, ArrowRightLeft, Coins, Users, AlertTriangle 
+  BarChart3, Target, PieChart, Trash2, Edit2, Save, ArrowRightLeft, Coins, Users, AlertTriangle, Copy 
 } from 'lucide-react';
 import { cn, formatUserName } from '../lib/utils';
 import { format, parseISO, getDay, isWithinInterval } from 'date-fns';
@@ -48,6 +56,7 @@ const safeFormatDate = (dateStr: any, formatStr: string, options?: any) => {
 
 export function Accounting() {
   const { profile } = useAuth();
+  const { selectedSeason, systemActiveSeason, availableSeasons, settings } = useSeason();
   const [searchParams, setSearchParams] = useSearchParams();
   const [items, setItems] = useState<Transaction[]>([]);
   const [loading, setLoading] = useState(true);
@@ -77,11 +86,11 @@ export function Accounting() {
   const [categorySuggestions, setCategorySuggestions] = useState<string[]>([]);
   const [huntingDays, setHuntingDays] = useState<HuntingDay[]>([]);
   const [users, setUsers] = useState<UserProfile[]>([]);
-  const [settings, setSettings] = useState<LakeSettings | null>(null);
   const [budgetItems, setBudgetItems] = useState<BudgetItem[]>([]);
   const [editingBudgetItemId, setEditingBudgetItemId] = useState<string | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [editingTransactionId, setEditingTransactionId] = useState<string | null>(null);
+  const [copyingBudget, setCopyingBudget] = useState(false);
 
   const [newBudgetItem, setNewBudgetItem] = useState<Omit<BudgetItem, 'id'>>({
     label: '',
@@ -90,7 +99,7 @@ export function Accounting() {
   });
 
   const [formData, setFormData] = useState({
-    date: format(new Date(), 'yyyy-MM-dd'),
+    date: getDefaultDateForSeason(selectedSeason, settings),
     type: 'entrata' as 'entrata' | 'uscita' | 'trasferimento',
     category: '',
     amount: 0,
@@ -99,7 +108,8 @@ export function Accounting() {
     payerUid: '',
     payerName: '',
     memberUid: '',
-    memberName: ''
+    memberName: '',
+    season: selectedSeason
   });
 
   // Dedicated state for Trasferimento Cassa tra Soci
@@ -107,8 +117,9 @@ export function Accounting() {
     fromUid: searchParams.get('fromUid') || '',
     toUid: searchParams.get('targetUid') || '',
     amount: 0,
-    date: format(new Date(), 'yyyy-MM-dd'),
-    description: ''
+    date: getDefaultDateForSeason(selectedSeason, settings),
+    description: '',
+    season: selectedSeason
   });
 
   // Dedicated state for Contributo Spese Soci (Ripianamento Soci in negativo)
@@ -116,8 +127,9 @@ export function Accounting() {
     fromUid: '',
     targetUid: searchParams.get('targetUid') || '',
     amount: 0,
-    date: format(new Date(), 'yyyy-MM-dd'),
-    description: ''
+    date: getDefaultDateForSeason(selectedSeason, settings),
+    description: '',
+    season: selectedSeason
   });
 
   // Sync state if URL query params change
@@ -138,6 +150,31 @@ export function Accounting() {
     }
   }, [searchParams]);
 
+  const seasonTxs = React.useMemo(
+    () => items.filter(t => getTransactionSeason(t, systemActiveSeason) === selectedSeason),
+    [items, selectedSeason, systemActiveSeason]
+  );
+
+  const seasonBudgetItems = React.useMemo(
+    () => getBudgetItemsForSeason(budgetItems, selectedSeason),
+    [budgetItems, selectedSeason]
+  );
+
+  const prevSeasonKey = getPreviousSeasonKey(selectedSeason);
+  const prevSeasonBudgetItems = React.useMemo(
+    () => getBudgetItemsForSeason(budgetItems, prevSeasonKey),
+    [budgetItems, prevSeasonKey]
+  );
+
+  useEffect(() => {
+    const defaultDate = getDefaultDateForSeason(selectedSeason, settings);
+    if (!editingTransactionId) {
+      setFormData(prev => ({ ...prev, season: selectedSeason, date: defaultDate }));
+    }
+    setTransferData(prev => ({ ...prev, season: selectedSeason, date: defaultDate }));
+    setContributoData(prev => ({ ...prev, season: selectedSeason, date: defaultDate }));
+  }, [selectedSeason, settings]);
+
   const getSortedBudgetCategories = (type: 'entrata' | 'uscita' | 'trasferimento', itemsList: BudgetItem[]) => {
     if (type === 'trasferimento') return [];
     return itemsList
@@ -153,7 +190,7 @@ export function Accounting() {
       });
   };
 
-  const availableBudgetCategories = getSortedBudgetCategories(formData.type, budgetItems);
+  const availableBudgetCategories = getSortedBudgetCategories(formData.type, seasonBudgetItems);
 
   const handleTypeChange = (newType: 'entrata' | 'uscita' | 'trasferimento') => {
     if (newType === 'trasferimento') {
@@ -166,7 +203,7 @@ export function Accounting() {
       });
       return;
     }
-    const cats = getSortedBudgetCategories(newType, budgetItems);
+    const cats = getSortedBudgetCategories(newType, seasonBudgetItems);
     const isCurrentValid = cats.some(c => c.label === formData.category);
     setFormData({
       ...formData,
@@ -176,7 +213,7 @@ export function Accounting() {
   };
 
   const getCategoryActual = (label: string, type: 'entrata' | 'uscita') => {
-    return items
+    return seasonTxs
       .filter(t => t.type === type && (t.category || '').trim().toLowerCase() === label.trim().toLowerCase())
       .reduce((acc, t) => acc + t.amount, 0);
   };
@@ -197,12 +234,12 @@ export function Accounting() {
 
     const unsubDays = subscribeToHuntingDays(setHuntingDays);
     const unsubUsers = subscribeToUsers(setUsers);
-    const unsubSettings = subscribeToSettings(setSettings);
     const unsubBudget = subscribeToBudgetItems((bItems) => {
       setBudgetItems(bItems);
       setFormData(prev => {
-        if (!prev.category && bItems.length > 0) {
-          const sorted = getSortedBudgetCategories(prev.type, bItems);
+        const scoped = getBudgetItemsForSeason(bItems, prev.season || selectedSeason);
+        if (!prev.category && scoped.length > 0) {
+          const sorted = getSortedBudgetCategories(prev.type, scoped);
           if (sorted.length > 0) return { ...prev, category: sorted[0].label };
         }
         return prev;
@@ -213,18 +250,17 @@ export function Accounting() {
       unsubTx();
       unsubDays();
       unsubUsers();
-      unsubSettings();
       unsubBudget();
     };
   }, [isPrivileged]);
 
-  const totalIncome = items.filter(i => i.type === 'entrata').reduce((acc, i) => acc + i.amount, 0);
-  const totalExpense = items.filter(i => i.type === 'uscita').reduce((acc, i) => acc + i.amount, 0);
+  const totalIncome = seasonTxs.filter(i => i.type === 'entrata').reduce((acc, i) => acc + i.amount, 0);
+  const totalExpense = seasonTxs.filter(i => i.type === 'uscita').reduce((acc, i) => acc + i.amount, 0);
   const balance = totalIncome - totalExpense;
 
   const expenseChartData = React.useMemo(() => {
     const map = new Map<string, number>();
-    items.filter(t => t.type === 'uscita').forEach(t => {
+    seasonTxs.filter(t => t.type === 'uscita').forEach(t => {
       const cat = (t.category || 'Altro').trim();
       map.set(cat, (map.get(cat) || 0) + t.amount);
     });
@@ -240,11 +276,11 @@ export function Accounting() {
         };
       })
       .sort((a, b) => b.amount - a.amount);
-  }, [items, totalExpense]);
+  }, [seasonTxs, totalExpense]);
 
   // Budget Calculations
-  const budgetIncome = budgetItems.filter(b => b.type === 'entrata').reduce((acc, b) => acc + b.amount, 0);
-  const budgetExpense = budgetItems.filter(b => b.type === 'uscita').reduce((acc, b) => acc + b.amount, 0);
+  const budgetIncome = seasonBudgetItems.filter(b => b.type === 'entrata').reduce((acc, b) => acc + b.amount, 0);
+  const budgetExpense = seasonBudgetItems.filter(b => b.type === 'uscita').reduce((acc, b) => acc + b.amount, 0);
   const budgetBalance = budgetIncome - budgetExpense;
 
   const [editingQuotaHunter, setEditingQuotaHunter] = useState<UserProfile | null>(null);
@@ -255,9 +291,17 @@ export function Accounting() {
     if (!editingQuotaHunter) return;
     setSavingQuota(true);
     try {
-      await updateUserProfile(editingQuotaHunter.uid, {
-        seasonalQuota: Number(editingQuotaValue) || 0
-      });
+      const quotaVal = Number(editingQuotaValue) || 0;
+      const updates: Partial<UserProfile> = {
+        seasonalQuotas: {
+          ...(editingQuotaHunter.seasonalQuotas || {}),
+          [selectedSeason]: quotaVal
+        }
+      };
+      if (selectedSeason === systemActiveSeason) {
+        updates.seasonalQuota = quotaVal;
+      }
+      await updateUserProfile(editingQuotaHunter.uid, updates);
       setEditingQuotaHunter(null);
     } catch (err) {
       console.error("Error updating hunter quota:", err);
@@ -267,14 +311,17 @@ export function Accounting() {
   };
 
   const getHuntersSummary = () => {
-    const activeHunters = users.filter(u => u.isActive && (u.role === 'quotista' || (u.seasonalQuota && u.seasonalQuota > 0)));
+    const activeHunters = users.filter(u => {
+      if (!u.isActive) return false;
+      const q = getUserQuotaForSeason(u, selectedSeason, systemActiveSeason);
+      return u.role === 'quotista' || q > 0;
+    });
 
     return activeHunters
       .map(u => {
-        // Quota is managed EXCLUSIVELY from the hunter's profile
-        const targetQuota = u.seasonalQuota || 0;
+        const targetQuota = getUserQuotaForSeason(u, selectedSeason, systemActiveSeason);
 
-        const paid = items
+        const paid = seasonTxs
           .filter(t => t.type === 'entrata' && t.payerUid === u.uid)
           .reduce((acc, t) => acc + t.amount, 0);
 
@@ -303,11 +350,11 @@ export function Accounting() {
 
     // 2. Automatic recurring assignments
     const isInSeason = (d: Date) => {
-      if (!settings) return true;
       try {
+        const bounds = getSeasonStartEnd(getSeasonKeyFromDate(dateStr), settings);
         return isWithinInterval(d, {
-          start: parseISO(settings.seasonStart),
-          end: parseISO(settings.seasonEnd)
+          start: parseISO(bounds.start),
+          end: parseISO(bounds.end)
         });
       } catch (e) {
         return true;
@@ -329,7 +376,7 @@ export function Accounting() {
   };
 
   const getDayTotalExpenses = (dayId: string) => {
-    return items
+    return seasonTxs
       .filter(t => t.type === 'uscita' && t.huntingDayId === dayId)
       .reduce((acc, t) => acc + t.amount, 0);
   };
@@ -338,27 +385,27 @@ export function Accounting() {
     const activeSoci = users.filter(u => u.isActive && (u.role === 'socio' || u.role === 'admin'));
     return activeSoci.map(s => {
       // 1. Incassi ricevuti in cassa da questo socio (quote dei cacciatori, contributi ricevuti)
-      const incomeReceived = items
+      const incomeReceived = seasonTxs
         .filter(t => t.type === 'entrata' && t.memberUid === s.uid)
         .reduce((acc, t) => acc + t.amount, 0);
 
       // 2. Spese lago anticipate/pagate dal socio di tasca propria
-      const expensesPaid = items
+      const expensesPaid = seasonTxs
         .filter(t => t.type === 'uscita' && t.memberUid === s.uid)
         .reduce((acc, t) => acc + t.amount, 0);
 
       // 3. Trasferimenti di cassa ricevuti da altri soci
-      const transfersReceived = items
+      const transfersReceived = seasonTxs
         .filter(t => t.type === 'trasferimento' && t.memberUid === s.uid)
         .reduce((acc, t) => acc + t.amount, 0);
 
       // 4. Trasferimenti di cassa inviati ad altri soci
-      const transfersSent = items
+      const transfersSent = seasonTxs
         .filter(t => t.type === 'trasferimento' && t.payerUid === s.uid)
         .reduce((acc, t) => acc + t.amount, 0);
 
       // 5. Contributi personali messi out-of-pocket da questo socio a favore di altri soci o per pareggiare spese
-      const contributionsPaid = items
+      const contributionsPaid = seasonTxs
         .filter(t => t.type === 'entrata' && t.payerUid === s.uid && (t.category.toLowerCase().includes('contribut') || t.category.toLowerCase().includes('ripian')))
         .reduce((acc, t) => acc + t.amount, 0);
 
@@ -408,6 +455,7 @@ export function Accounting() {
         memberUid: transferData.toUid,
         memberName: toUser?.displayName || 'Socio',
         description: transferData.description || `Trasferimento cassa da ${fromUser?.displayName || 'Socio'} a ${toUser?.displayName || 'Socio'}`,
+        season: transferData.season || selectedSeason,
         createdBy: profile.uid
       });
 
@@ -415,8 +463,9 @@ export function Accounting() {
         fromUid: '',
         toUid: '',
         amount: 0,
-        date: format(new Date(), 'yyyy-MM-dd'),
-        description: ''
+        date: getDefaultDateForSeason(selectedSeason, settings),
+        description: '',
+        season: selectedSeason
       });
       handleToggleModal(null);
     } catch (err: any) {
@@ -455,6 +504,7 @@ export function Accounting() {
         memberUid: contributoData.targetUid,
         memberName: targetUser?.displayName || 'Socio',
         description: contributoData.description || `Contributo di ${fromUser?.displayName || 'Socio'} a favore di ${targetUser?.displayName || 'Socio'} per ripianamento spese`,
+        season: contributoData.season || selectedSeason,
         createdBy: profile.uid
       });
 
@@ -462,8 +512,9 @@ export function Accounting() {
         fromUid: '',
         targetUid: '',
         amount: 0,
-        date: format(new Date(), 'yyyy-MM-dd'),
-        description: ''
+        date: getDefaultDateForSeason(selectedSeason, settings),
+        description: '',
+        season: selectedSeason
       });
       handleToggleModal(null);
     } catch (err: any) {
@@ -477,7 +528,7 @@ export function Accounting() {
     if (!profile) return;
     
     // Auto-populate payerName if payerUid is selected
-    const finalData = { ...formData };
+    const finalData = { ...formData, season: formData.season || selectedSeason };
     if (finalData.payerUid) {
       const u = users.find(user => user.uid === finalData.payerUid);
       if (u) finalData.payerName = u.displayName;
@@ -518,7 +569,7 @@ export function Accounting() {
           });
       }
       setFormData({ 
-        date: format(new Date(), 'yyyy-MM-dd'),
+        date: getDefaultDateForSeason(selectedSeason, settings),
         type: 'entrata',
         category: '', 
         amount: 0, 
@@ -527,7 +578,8 @@ export function Accounting() {
         payerUid: '',
         payerName: '',
         memberUid: '',
-        memberName: ''
+        memberName: '',
+        season: selectedSeason
       });
       handleToggleModal(null);
     } catch (err: any) {
@@ -550,8 +602,13 @@ export function Accounting() {
     <div className="space-y-8">
       <header className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
         <div>
-          <h1 className="text-3xl font-serif text-lake-green">Contabilità & Spese</h1>
-          <p className="text-slate-gray font-medium">Monitoraggio flussi finanziari del lago</p>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-3xl font-serif text-lake-green">Contabilità & Spese</h1>
+            <span className="text-xs font-black uppercase tracking-wider bg-lake-green/10 text-lake-green border border-lake-green/20 px-2.5 py-0.5 rounded">
+              Stagione {selectedSeason}
+            </span>
+          </div>
+          <p className="text-slate-gray font-medium">Monitoraggio flussi finanziari del lago • Stagione {selectedSeason}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2 sm:gap-3">
           {(profile?.role === 'socio' || profile?.role === 'admin') && (
@@ -562,8 +619,9 @@ export function Accounting() {
                     fromUid: profile.uid,
                     targetUid: '',
                     amount: 0,
-                    date: format(new Date(), 'yyyy-MM-dd'),
-                    description: ''
+                    date: getDefaultDateForSeason(selectedSeason, settings),
+                    description: '',
+                    season: selectedSeason
                   });
                   handleToggleModal('contributo');
                 }}
@@ -579,8 +637,9 @@ export function Accounting() {
                     fromUid: profile.uid,
                     toUid: '',
                     amount: 0,
-                    date: format(new Date(), 'yyyy-MM-dd'),
-                    description: ''
+                    date: getDefaultDateForSeason(selectedSeason, settings),
+                    description: '',
+                    season: selectedSeason
                   });
                   handleToggleModal('transfer');
                 }}
@@ -619,9 +678,9 @@ export function Accounting() {
         <section className="card-polish !border-t-lake-green animate-in fade-in slide-in-from-top-4 duration-300">
           <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-6">
             <div>
-              <h3 className="text-lg font-serif text-lake-green">Riepilogo Quote Giornaliere (Somma per Cacciatore)</h3>
+              <h3 className="text-lg font-serif text-lake-green">Riepilogo Quote Giornaliere • {selectedSeason}</h3>
               <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
-                La quota di ogni giorno è la somma delle quote individuali impostate nei profili dei cacciatori
+                La quota di ogni giorno è la somma delle quote individuali della stagione {selectedSeason} nei profili dei cacciatori
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -637,12 +696,21 @@ export function Accounting() {
               const isSocioDay = idx === 3 || idx === 6;
 
               // Hunters assigned by recurring weekday strictly in their profile
-              const recurringHunters = users.filter(u => u.isActive && (u.role === 'quotista' || (u.seasonalQuota && u.seasonalQuota > 0)) && (u.assignedDaysOfWeek || []).includes(idx));
+              const recurringHunters = users.filter(u => {
+                if (!u.isActive || !(u.assignedDaysOfWeek || []).includes(idx)) return false;
+                const q = getUserQuotaForSeason(u, selectedSeason, systemActiveSeason);
+                return u.role === 'quotista' || q > 0;
+              });
 
               // Combine all hunters for this weekday: strictly based on profile indications
               const huntersList: { uid: string; name: string; quota: number; isSocioAdmitted?: boolean }[] = [];
               recurringHunters.forEach(u => {
-                huntersList.push({ uid: u.uid, name: u.displayName, quota: u.seasonalQuota || 0, isSocioAdmitted: isSocioDay });
+                huntersList.push({
+                  uid: u.uid,
+                  name: u.displayName,
+                  quota: getUserQuotaForSeason(u, selectedSeason, systemActiveSeason),
+                  isSocioAdmitted: isSocioDay
+                });
               });
 
               const dayTotalQuota = huntersList.reduce((acc, h) => acc + h.quota, 0);
@@ -713,9 +781,38 @@ export function Accounting() {
         <section className="card-polish !border-t-purple-600 animate-in fade-in slide-in-from-top-4 duration-300">
           <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-6">
             <div>
-              <h3 className="text-lg font-serif text-slate-900">Budget Preventivo Annuale</h3>
-              <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Definisci le previsioni di spesa e di entrata per la stagione</p>
+              <h3 className="text-lg font-serif text-slate-900">Budget Preventivo Annuale • {selectedSeason}</h3>
+              <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
+                Definisci le previsioni di spesa e di entrata per la stagione {selectedSeason}
+              </p>
             </div>
+            {profile?.role === 'admin' && seasonBudgetItems.length === 0 && prevSeasonBudgetItems.length > 0 && (
+              <button
+                type="button"
+                disabled={copyingBudget}
+                onClick={async () => {
+                  setCopyingBudget(true);
+                  try {
+                    await Promise.all(
+                      prevSeasonBudgetItems.map(b =>
+                        addBudgetItem({
+                          label: b.label,
+                          amount: b.amount,
+                          type: b.type || 'uscita',
+                          season: selectedSeason
+                        })
+                      )
+                    );
+                  } finally {
+                    setCopyingBudget(false);
+                  }
+                }}
+                className="px-3 py-2 rounded bg-purple-50 hover:bg-purple-100 border border-purple-200 text-purple-700 font-black text-[10px] uppercase tracking-wider flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
+              >
+                <Copy size={13} />
+                {copyingBudget ? 'Copiatura...' : `Copia voci budget da ${prevSeasonKey}`}
+              </button>
+            )}
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
@@ -764,10 +861,10 @@ export function Accounting() {
                         onClick={async () => {
                           if (!newBudgetItem.label || !newBudgetItem.amount) return;
                           if (editingBudgetItemId) {
-                            await updateBudgetItem(editingBudgetItemId, newBudgetItem);
+                            await updateBudgetItem(editingBudgetItemId, { ...newBudgetItem, season: selectedSeason });
                             setEditingBudgetItemId(null);
                           } else {
-                            await addBudgetItem(newBudgetItem);
+                            await addBudgetItem({ ...newBudgetItem, season: selectedSeason });
                           }
                           setNewBudgetItem({ label: '', amount: 0, type: 'uscita' });
                         }}
@@ -801,10 +898,10 @@ export function Accounting() {
               )}
 
               <div className="divide-y divide-slate-100 border rounded overflow-hidden">
-                {budgetItems.length === 0 ? (
-                  <p className="p-10 text-center text-xs text-slate-300 font-medium italic">Nessuna voce di budget definita</p>
+                {seasonBudgetItems.length === 0 ? (
+                  <p className="p-10 text-center text-xs text-slate-300 font-medium italic">Nessuna voce di budget definita per {selectedSeason}</p>
                 ) : (
-                  budgetItems.map(item => {
+                  seasonBudgetItems.map(item => {
                     const actual = getCategoryActual(item.label, item.type);
                     const pct = item.amount > 0 ? (actual / item.amount) * 100 : 0;
                     const isOverBudget = item.type === 'uscita' && actual > item.amount;
@@ -944,8 +1041,9 @@ export function Accounting() {
                     fromUid: profile.uid,
                     targetUid: '',
                     amount: 0,
-                    date: format(new Date(), 'yyyy-MM-dd'),
-                    description: ''
+                    date: getDefaultDateForSeason(selectedSeason, settings),
+                    description: '',
+                    season: selectedSeason
                   });
                   handleToggleModal('contributo');
                 }}
@@ -959,8 +1057,9 @@ export function Accounting() {
                     fromUid: profile.uid,
                     toUid: '',
                     amount: 0,
-                    date: format(new Date(), 'yyyy-MM-dd'),
-                    description: ''
+                    date: getDefaultDateForSeason(selectedSeason, settings),
+                    description: '',
+                    season: selectedSeason
                   });
                   handleToggleModal('transfer');
                 }}
@@ -1112,8 +1211,9 @@ export function Accounting() {
                             fromUid: profile.uid !== socio.uid ? profile.uid : '',
                             targetUid: socio.uid,
                             amount: Math.abs(socio.currentBalance),
-                            date: format(new Date(), 'yyyy-MM-dd'),
-                            description: `Ripianamento spese anticipate per ${formatUserName(socio.displayName)}`
+                            date: getDefaultDateForSeason(selectedSeason, settings),
+                            description: `Ripianamento spese anticipate per ${formatUserName(socio.displayName)}`,
+                            season: selectedSeason
                           });
                           handleToggleModal('contributo');
                         }}
@@ -1131,8 +1231,9 @@ export function Accounting() {
                             fromUid: socio.uid,
                             toUid: '',
                             amount: socio.currentBalance,
-                            date: format(new Date(), 'yyyy-MM-dd'),
-                            description: `Trasferimento cassa da ${formatUserName(socio.displayName)}`
+                            date: getDefaultDateForSeason(selectedSeason, settings),
+                            description: `Trasferimento cassa da ${formatUserName(socio.displayName)}`,
+                            season: selectedSeason
                           });
                           handleToggleModal('transfer');
                         }}
@@ -1151,8 +1252,9 @@ export function Accounting() {
                               fromUid: profile.uid !== socio.uid ? profile.uid : '',
                               targetUid: socio.uid,
                               amount: 0,
-                              date: format(new Date(), 'yyyy-MM-dd'),
-                              description: ''
+                              date: getDefaultDateForSeason(selectedSeason, settings),
+                              description: '',
+                              season: selectedSeason
                             });
                             handleToggleModal('contributo');
                           }}
@@ -1168,8 +1270,9 @@ export function Accounting() {
                               fromUid: '',
                               toUid: socio.uid,
                               amount: isNegative ? Math.abs(socio.currentBalance) : 0,
-                              date: format(new Date(), 'yyyy-MM-dd'),
-                              description: ''
+                              date: getDefaultDateForSeason(selectedSeason, settings),
+                              description: '',
+                              season: selectedSeason
                             });
                             handleToggleModal('transfer');
                           }}
@@ -1192,7 +1295,7 @@ export function Accounting() {
         <section className="card-polish">
           <div className="mb-6 flex justify-between items-center border-b border-slate-100 pb-3">
             <h3 className="text-sm font-bold text-slate-gray uppercase flex items-center gap-2">
-              <UserIcon size={16} className="text-lake-green" /> Stato Versamenti Cacciatori
+              <UserIcon size={16} className="text-lake-green" /> Stato Versamenti Cacciatori • {selectedSeason}
             </h3>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -1205,7 +1308,7 @@ export function Accounting() {
                   <div>
                     <h4 className="text-sm font-bold text-slate-900 flex items-center gap-1">
                       {formatUserName(hunter.displayName)}
-                      {hunter.seasonalQuota ? (
+                      {hunter.targetQuota > 0 ? (
                         <span className="text-[7px] bg-amber-100 text-amber-700 font-black px-1 rounded uppercase tracking-tighter">Fissa</span>
                       ) : null}
                     </h4>
@@ -1259,14 +1362,16 @@ export function Accounting() {
 
                 <button 
                   onClick={() => {
-                    const defaultIncomeCat = budgetItems.find(b => b.type === 'entrata' && b.label.toLowerCase().includes('stagional'))?.label || budgetItems.find(b => b.type === 'entrata')?.label || '';
+                    const defaultIncomeCat = seasonBudgetItems.find(b => b.type === 'entrata' && b.label.toLowerCase().includes('stagional'))?.label || seasonBudgetItems.find(b => b.type === 'entrata')?.label || '';
                     setFormData({
                       ...formData,
                       type: 'entrata',
+                      date: getDefaultDateForSeason(selectedSeason, settings),
                       category: defaultIncomeCat,
                       payerUid: hunter.uid,
                       payerName: hunter.displayName,
-                      memberUid: profile?.role === 'socio' ? profile.uid : ''
+                      memberUid: profile?.role === 'socio' ? profile.uid : '',
+                      season: selectedSeason
                     });
                     handleToggleModal('add');
                     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1300,16 +1405,16 @@ export function Accounting() {
               </button>
 
               <h3 className="text-base font-bold text-slate-900 flex items-center gap-2 mb-1">
-                <Wallet size={18} className="text-lake-green" /> Modifica Quota Cacciatore
+                <Wallet size={18} className="text-lake-green" /> Modifica Quota Cacciatore • {selectedSeason}
               </h3>
               <p className="text-xs text-slate-500 mb-4">
-                Imposta la quota nel profilo di <strong>{editingQuotaHunter.displayName}</strong>. Tutti i calcoli e le quote giornaliere si aggiorneranno in base a questo importo.
+                Imposta la quota per la stagione <strong>{selectedSeason}</strong> nel profilo di <strong>{editingQuotaHunter.displayName}</strong>. Tutti i calcoli della stagione si aggiorneranno in base a questo importo.
               </p>
 
               <div className="space-y-4">
                 <div className="space-y-1">
                   <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
-                    Quota Stagionale (€)
+                    Quota Stagionale {selectedSeason} (€)
                   </label>
                   <div className="relative">
                     <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm font-bold text-slate-400">€</span>
@@ -1452,8 +1557,10 @@ export function Accounting() {
           const firstCat = availableBudgetCategories[0]?.label || '';
           setFormData({
             ...formData,
+            date: getDefaultDateForSeason(selectedSeason, settings),
             category: firstCat,
-            memberUid: profile?.role === 'socio' ? profile.uid : ''
+            memberUid: profile?.role === 'socio' ? profile.uid : '',
+            season: selectedSeason
           });
           handleToggleModal('add');
         }}
@@ -1617,6 +1724,18 @@ export function Accounting() {
                       className="w-full bg-off-white border border-slate-200 rounded px-4 py-2.5 text-sm font-bold text-slate-gray outline-none focus:border-lake-green"
                     />
                   </div>
+                  <div className="space-y-2 md:col-span-2">
+                    <label className="text-[0.65rem] font-black text-slate-400 uppercase tracking-widest">Stagione Venatoria di Competenza</label>
+                    <select
+                      value={formData.season || selectedSeason}
+                      onChange={e => setFormData({ ...formData, season: e.target.value })}
+                      className="w-full bg-off-white border border-slate-200 rounded px-4 py-2.5 text-sm font-bold text-slate-gray outline-none focus:border-lake-green"
+                    >
+                      {availableSeasons.map(s => (
+                        <option key={s} value={s}>{s}</option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
                 
                 {formData.type === 'entrata' && (
@@ -1633,7 +1752,7 @@ export function Accounting() {
                           const participants = getParticipantsForDay(hDayId);
                           const dayExpenses = getDayTotalExpenses(hDayId);
                           const suggestedAmount = participants.length > 0 ? dayExpenses / participants.length : 0;
-                          const dailyCat = budgetItems.find(b => b.type === 'entrata' && (b.label.toLowerCase().includes('giornalier') || b.label.toLowerCase().includes('ospit')))?.label || budgetItems.find(b => b.type === 'entrata')?.label || formData.category;
+                          const dailyCat = seasonBudgetItems.find(b => b.type === 'entrata' && (b.label.toLowerCase().includes('giornalier') || b.label.toLowerCase().includes('ospit')))?.label || seasonBudgetItems.find(b => b.type === 'entrata')?.label || formData.category;
 
                           setFormData({ 
                             ...formData, 
@@ -1647,7 +1766,7 @@ export function Accounting() {
                         className="w-full bg-white border border-slate-200 rounded px-3 py-2 text-sm font-bold text-slate-gray outline-none focus:border-lake-green"
                       >
                         <option value="">Nessuna</option>
-                        {huntingDays.slice().reverse().slice(0, 30).map(day => (
+                        {huntingDays.filter(d => getSeasonKeyFromDate(d.date) === (formData.season || selectedSeason)).slice().reverse().slice(0, 30).map(day => (
                           <option key={day.id} value={day.id}>
                             {safeFormatDate(day.date, 'dd MMM yyyy', { locale: it })} - {day.assignedToName}
                           </option>
@@ -1691,7 +1810,7 @@ export function Accounting() {
                           
                           <div className="space-y-2">
                             {getParticipantsForDay(formData.huntingDayId).map(p => {
-                              const alreadyPaid = items
+                              const alreadyPaid = seasonTxs
                                 .filter(t => t.type === 'entrata' && t.huntingDayId === formData.huntingDayId && t.payerUid === p.uid)
                                 .reduce((acc, t) => acc + t.amount, 0);
                               
@@ -1966,6 +2085,21 @@ export function Accounting() {
 
                 <div className="space-y-1.5">
                   <label className="text-[0.65rem] font-black text-slate-500 uppercase tracking-widest">
+                    Stagione di Competenza
+                  </label>
+                  <select
+                    value={transferData.season || selectedSeason}
+                    onChange={e => setTransferData({ ...transferData, season: e.target.value })}
+                    className="w-full bg-off-white border border-slate-200 rounded px-3 py-2 text-xs font-bold text-slate-800 outline-none focus:border-purple-600"
+                  >
+                    {availableSeasons.map(s => (
+                      <option key={s} value={s}>{s}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-[0.65rem] font-black text-slate-500 uppercase tracking-widest">
                     Note / Motivazione (Opzionale)
                   </label>
                   <textarea 
@@ -2123,6 +2257,21 @@ export function Accounting() {
 
                 <div className="space-y-1.5">
                   <label className="text-[0.65rem] font-black text-slate-500 uppercase tracking-widest">
+                    Stagione di Competenza
+                  </label>
+                  <select
+                    value={contributoData.season || selectedSeason}
+                    onChange={e => setContributoData({ ...contributoData, season: e.target.value })}
+                    className="w-full bg-off-white border border-slate-200 rounded px-3 py-2 text-xs font-bold text-slate-800 outline-none focus:border-amber-500"
+                  >
+                    {availableSeasons.map(s => (
+                      <option key={s} value={s}>{s}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-[0.65rem] font-black text-slate-500 uppercase tracking-widest">
                     Note / Causale (Opzionale)
                   </label>
                   <textarea 
@@ -2171,8 +2320,14 @@ export function Accounting() {
                 <tr>
                   <td colSpan={4} className="px-3 sm:px-6 py-10 text-center text-slate-300 italic font-medium">Caricamento registro...</td>
                 </tr>
+              ) : seasonTxs.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="px-3 sm:px-6 py-10 text-center text-slate-400 italic font-medium">
+                    Nessun movimento contabile registrato per la stagione {selectedSeason}.
+                  </td>
+                </tr>
               ) : (
-                items.map((item) => (
+                seasonTxs.map((item) => (
                     <tr key={item.id} className="hover:bg-slate-50 transition-colors group">
                       <td className="px-3 sm:px-6 py-3 text-xs sm:text-sm font-medium text-slate-600 whitespace-nowrap">
                         {safeFormatDate(item.date, 'dd MMM', { locale: it })}
@@ -2229,7 +2384,7 @@ export function Accounting() {
                                 onClick={() => {
                                     // Populate form and open modal safely
                                     setFormData({
-                                      date: item.date || format(new Date(), 'yyyy-MM-dd'),
+                                      date: item.date || getDefaultDateForSeason(selectedSeason, settings),
                                       type: item.type || 'entrata',
                                       category: item.category || '',
                                       amount: item.amount || 0,
@@ -2238,7 +2393,8 @@ export function Accounting() {
                                       payerUid: item.payerUid || '',
                                       payerName: item.payerName || '',
                                       memberUid: item.memberUid || '',
-                                      memberName: item.memberName || ''
+                                      memberName: item.memberName || '',
+                                      season: getTransactionSeason(item, systemActiveSeason)
                                     });
                                     setEditingTransactionId(item.id);
                                     handleToggleModal('add');

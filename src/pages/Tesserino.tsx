@@ -24,11 +24,12 @@ import {
   addTesserinoEntry, 
   deleteTesserinoEntry, 
   updateTesserinoEntry,
-  subscribeToHuntingLimits,
   getLocalCollection
 } from '../services';
 import { TesserinoEntry, HuntingLimit, canonicalizeSpecies } from '../types';
 import { useAuth } from '../contexts/AuthContext';
+import { useSeason } from '../contexts/SeasonContext';
+import { getDefaultDateForSeason, getSeasonKeyFromDate, getTesserinoEntrySeason } from '../lib/seasons';
 import { format, parseISO, compareDesc } from 'date-fns';
 import { it } from 'date-fns/locale';
 
@@ -52,6 +53,7 @@ const FALLBACK_HUNTING_SPECIES = [
 
 export function Tesserino() {
   const { profile } = useAuth();
+  const { selectedSeason, seasonLimits: limits, settings } = useSeason();
   const [entries, setEntries] = useState<TesserinoEntry[]>(() => {
     try {
       const local = getLocalCollection('tesserino_entries');
@@ -65,14 +67,12 @@ export function Tesserino() {
     } catch (e) {}
     return [];
   });
-  const [limits, setLimits] = useState<HuntingLimit[]>(() => {
-    try {
-      const local = getLocalCollection('hunting_limits');
-      if (Array.isArray(local) && local.length > 0) return local;
-    } catch (e) {}
-    return [];
-  });
   const [loading, setLoading] = useState(false);
+
+  const seasonEntries = React.useMemo(
+    () => entries.filter(e => getTesserinoEntrySeason(e) === selectedSeason),
+    [entries, selectedSeason]
+  );
 
   // Available species names: from limits or fallback, normalized and deduplicated
   const speciesListOptions = React.useMemo(() => {
@@ -91,7 +91,7 @@ export function Tesserino() {
   }, [limits]);
 
   // Form State
-  const [selectedDate, setSelectedDate] = useState<string>(format(new Date(), 'yyyy-MM-dd'));
+  const [selectedDate, setSelectedDate] = useState<string>(() => getDefaultDateForSeason(selectedSeason, settings));
   const [selectedSpecies, setSelectedSpecies] = useState<string>('');
   const [count, setCount] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -169,20 +169,24 @@ export function Tesserino() {
     }
   };
 
-  // Helper: Generate a valid fallback date within the hunting period
-  const getFallbackValidDate = (period: string | undefined): string => {
-    if (!period) return format(new Date(), 'yyyy-MM-dd');
+  // Helper: Generate a valid fallback date within the hunting period for the active season
+  const getFallbackValidDate = (period: string | undefined, targetSeason: string = selectedSeason): string => {
+    if (!period) return getDefaultDateForSeason(targetSeason, settings);
     try {
       const numericPeriod = parsePeriodToNumeric(period);
       const parts = numericPeriod.split('-').map(p => p.trim());
-      if (parts.length !== 2) return format(new Date(), 'yyyy-MM-dd');
+      if (parts.length !== 2) return getDefaultDateForSeason(targetSeason, settings);
 
       const [startDay, startMonth] = parts[0].split('/').map(Number);
-      if (isNaN(startDay) || isNaN(startMonth)) return format(new Date(), 'yyyy-MM-dd');
+      if (isNaN(startDay) || isNaN(startMonth)) return getDefaultDateForSeason(targetSeason, settings);
 
-      const currentYear = new Date().getFullYear();
+      const seasonParts = targetSeason.split('/');
+      const startYear = parseInt(seasonParts[0], 10) || new Date().getFullYear();
+      const endYear = parseInt(seasonParts[1], 10) || (startYear + 1);
+      const yearForMonth = startMonth >= 7 ? startYear : endYear;
+
       const pad = (n: number) => n.toString().padStart(2, '0');
-      const proposedDateStr = `${currentYear}-${pad(startMonth)}-${pad(startDay)}`;
+      const proposedDateStr = `${yearForMonth}-${pad(startMonth)}-${pad(startDay)}`;
       
       const parsed = new Date(proposedDateStr);
       if (!isNaN(parsed.getTime())) {
@@ -191,7 +195,7 @@ export function Tesserino() {
     } catch (e) {
       // ignore
     }
-    return format(new Date(), 'yyyy-MM-dd');
+    return getDefaultDateForSeason(targetSeason, settings);
   };
 
   useEffect(() => {
@@ -204,19 +208,22 @@ export function Tesserino() {
       setLoading(false);
     });
 
-    const unsubLimits = subscribeToHuntingLimits((data) => {
-      setLimits(data);
-      if (data.length > 0 && !selectedSpecies) {
-        // Default to first species
-        setSelectedSpecies(data[0].species);
-      }
-    });
-
     return () => {
       unsubEntries();
-      unsubLimits();
     };
   }, [profile?.role]);
+
+  useEffect(() => {
+    if (limits.length > 0 && (!selectedSpecies || !limits.some(l => l.species.toLowerCase() === selectedSpecies.toLowerCase()))) {
+      setSelectedSpecies(limits[0].species);
+    }
+  }, [limits]);
+
+  useEffect(() => {
+    if (!selectedDate || getSeasonKeyFromDate(selectedDate) !== selectedSeason) {
+      setSelectedDate(getDefaultDateForSeason(selectedSeason, settings));
+    }
+  }, [selectedSeason, settings]);
 
   // Automatically adjust the Date field in real-time if invalid for the selected specie
   useEffect(() => {
@@ -225,11 +232,11 @@ export function Tesserino() {
     if (limitConfig && limitConfig.huntingPeriod) {
       const isValid = isDateInPeriod(selectedDate, limitConfig.huntingPeriod);
       if (!isValid) {
-        const fallback = getFallbackValidDate(limitConfig.huntingPeriod);
+        const fallback = getFallbackValidDate(limitConfig.huntingPeriod, selectedSeason);
         setSelectedDate(fallback);
       }
     }
-  }, [selectedSpecies, limits]);
+  }, [selectedSpecies, limits, selectedSeason]);
 
   // Automatically adjust the Edit Date field in real-time in the Edit modal if invalid for the active select edit species
   useEffect(() => {
@@ -238,27 +245,27 @@ export function Tesserino() {
     if (limitConfig && limitConfig.huntingPeriod) {
       const isValid = isDateInPeriod(editFormDate, limitConfig.huntingPeriod);
       if (!isValid) {
-        const fallback = getFallbackValidDate(limitConfig.huntingPeriod);
+        const fallback = getFallbackValidDate(limitConfig.huntingPeriod, selectedSeason);
         setEditFormDate(fallback);
       }
     }
-  }, [editFormSpecies, limits]);
+  }, [editFormSpecies, limits, selectedSeason]);
 
   // Helper: get the limits for a specific species
   const getSpeciesLimits = (speciesName: string): HuntingLimit | undefined => {
     return limits.find(l => l.species.toLowerCase() === speciesName.toLowerCase());
   };
 
-  // Helper: total harvests for a species in the current season
+  // Helper: total harvests for a species in the selected season
   const getSeasonalTotal = (speciesName: string): number => {
-    return entries
+    return seasonEntries
       .filter(e => e.species.toLowerCase() === speciesName.toLowerCase())
       .reduce((acc, curr) => acc + curr.count, 0);
   };
 
   // Helper: total harvests for a species on a specific date
   const getDailyTotalOnDate = (speciesName: string, dateStr: string): number => {
-    return entries
+    return seasonEntries
       .filter(e => e.species.toLowerCase() === speciesName.toLowerCase() && e.date === dateStr)
       .reduce((acc, curr) => acc + curr.count, 0);
   };
@@ -319,6 +326,7 @@ export function Tesserino() {
         date: selectedDate,
         species: selectedSpecies,
         count: numCount,
+        season: selectedSeason,
         createdAt: new Date().toISOString()
       };
       const createdId = await addTesserinoEntry(newEntryData);
@@ -396,7 +404,7 @@ export function Tesserino() {
       }
 
       // Filter out CURRENT items that we are editing from the daily/seasonal total calculation
-      const filteredEntries = entries.filter(e => !editingItem.ids.includes(e.id));
+      const filteredEntries = seasonEntries.filter(e => !editingItem.ids.includes(e.id));
       
       const dailyAlready = filteredEntries
         .filter(e => e.species.toLowerCase() === editFormSpecies.toLowerCase() && e.date === editFormDate)
@@ -430,6 +438,7 @@ export function Tesserino() {
         date: editFormDate,
         species: editFormSpecies,
         count: parsedEditCount,
+        season: selectedSeason,
         createdAt: new Date().toISOString()
       };
 
@@ -453,6 +462,7 @@ export function Tesserino() {
         date: editFormDate,
         species: editFormSpecies,
         count: parsedEditCount,
+        season: selectedSeason,
         createdAt: new Date().toISOString()
       });
 
@@ -470,7 +480,7 @@ export function Tesserino() {
 
   // Group entries by date
   const groupedEntries: Record<string, TesserinoEntry[]> = {};
-  entries.forEach(entry => {
+  seasonEntries.forEach(entry => {
     if (!groupedEntries[entry.date]) {
       groupedEntries[entry.date] = [];
     }
@@ -514,9 +524,14 @@ export function Tesserino() {
             <BookOpen size={16} />
             <span>Spazio Amministratore</span>
           </div>
-          <h1 className="text-3xl font-serif text-slate-900">Tesserino Venatorio</h1>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-3xl font-serif text-slate-900">Tesserino Venatorio</h1>
+            <span className="text-xs font-black uppercase tracking-wider bg-lake-green/10 text-lake-green border border-lake-green/20 px-2.5 py-0.5 rounded">
+              Stagione {selectedSeason}
+            </span>
+          </div>
           <p className="text-slate-gray font-medium text-sm mt-1">
-            Gestisci in modo digitale la copia del tuo tesserino cartaceo per non sforare mai i limiti di controllo e semplificare la riconsegna.
+            Gestisci in modo digitale la copia del tuo tesserino cartaceo per la stagione {selectedSeason} per non sforare mai i limiti di controllo.
           </p>
         </div>
       </header>
@@ -825,10 +840,10 @@ export function Tesserino() {
               <div className="flex items-center justify-center py-10">
                 <div className="animate-spin rounded-full h-6 w-6 border-b-2 border-lake-green"></div>
               </div>
-            ) : entries.length === 0 ? (
+            ) : seasonEntries.length === 0 ? (
               <div className="text-center py-8 bg-slate-50 rounded-lg">
                 <FileText size={40} className="text-slate-300 mx-auto mb-2" />
-                <p className="text-xs text-slate-500 font-medium">Nessuna annotazione registrata nel tesserino digitale.</p>
+                <p className="text-xs text-slate-500 font-medium">Nessuna annotazione registrata per la stagione {selectedSeason}.</p>
                 <p className="text-[10px] text-slate-400 mt-1">Compila il modulo a lato per caricare il tuo primo abbattimento.</p>
               </div>
             ) : (

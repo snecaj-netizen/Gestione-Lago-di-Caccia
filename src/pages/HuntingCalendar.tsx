@@ -3,14 +3,12 @@ import {
   subscribeToHuntingDays, 
   subscribeToUsers, 
   assignHuntingDay,
-  unassignHuntingDay,
-  subscribeToSettings,
-  subscribeToTransactions,
-  subscribeToHuntingTimes,
-  subscribeToHuntingLimits
+  unassignHuntingDay
 } from '../services';
-import { HuntingDay, UserProfile, LakeSettings, Transaction, HuntingTime, HuntingLimit } from '../types';
+import { HuntingDay, UserProfile } from '../types';
 import { useAuth } from '../contexts/AuthContext';
+import { useSeason } from '../contexts/SeasonContext';
+import { getUserQuotaForSeason } from '../lib/seasons';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   format, 
@@ -344,27 +342,48 @@ function TodayInfo({ day, assignments, isSilenced, title }: { day: Date, assignm
 
 export function HuntingCalendar() {
   const { profile } = useAuth();
+  const {
+    selectedSeason,
+    systemActiveSeason,
+    isViewingSystemSeason,
+    settings,
+    seasonLimits: huntingLimits,
+    seasonHuntingTimes: huntingTimes,
+    seasonBounds
+  } = useSeason();
+  const seasonLabel = selectedSeason;
   const location = useLocation();
   const isPrivilegedCalendar = profile?.role === 'admin' || profile?.role === 'socio';
   const [currentDate, setCurrentDate] = useState(new Date());
   const [huntingDays, setHuntingDays] = useState<HuntingDay[]>([]);
   const [availableUsers, setAvailableUsers] = useState<UserProfile[]>([]);
-  const [settings, setSettings] = useState<LakeSettings | null>(null);
-  const [huntingTimes, setHuntingTimes] = useState<HuntingTime[]>([]);
-  const [huntingLimits, setHuntingLimits] = useState<HuntingLimit[]>([]);
   const [showAllTimes, setShowAllTimes] = useState(false);
   const [showAllLimits, setShowAllLimits] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [hideSilence, setHideSilence] = useState(true);
   const [selectedDay, setSelectedDay] = useState<Date | null>(new Date());
 
-  // Reset calendar to current month and day when landing on Home
+  // Reset calendar to current month and day when landing on Home in active season
   useEffect(() => {
-    if (location.pathname === '/') {
+    if (location.pathname === '/' && isViewingSystemSeason) {
       setCurrentDate(new Date());
       setSelectedDay(new Date());
     }
-  }, [location.key, location.pathname]);
+  }, [location.key, location.pathname, isViewingSystemSeason]);
+
+  // Move calendar month when switching to a different season globally
+  useEffect(() => {
+    if (!isViewingSystemSeason) {
+      const startD = parseISO(seasonBounds.start);
+      if (!isNaN(startD.getTime())) {
+        setCurrentDate(startD);
+        setSelectedDay(startD);
+      }
+    } else {
+      setCurrentDate(new Date());
+      setSelectedDay(new Date());
+    }
+  }, [selectedSeason, isViewingSystemSeason, seasonBounds.start]);
   const [isAssigning, setIsAssigning] = useState(false);
   const [showSwapModal, setShowSwapModal] = useState(false);
   const [swapTargetDate, setSwapTargetDate] = useState<string>('');
@@ -408,10 +427,7 @@ export function HuntingCalendar() {
   useEffect(() => {
     const unsubs = [
       subscribeToHuntingDays(setHuntingDays),
-      subscribeToUsers(setAvailableUsers),
-      subscribeToSettings(setSettings),
-      subscribeToHuntingTimes(setHuntingTimes),
-      subscribeToHuntingLimits(setHuntingLimits)
+      subscribeToUsers(setAvailableUsers)
     ];
     return () => unsubs.forEach(u => u());
   }, []);
@@ -466,7 +482,6 @@ export function HuntingCalendar() {
       const [startDay, startMonth] = parts[0].split('/').map(Number);
       const [endDay, endMonth] = parts[1].split('/').map(Number);
 
-      const seasonLabel = getSeasonLabel();
       const seasonParts = seasonLabel.split('/');
       let startYear = now.getFullYear();
       let endYear = now.getFullYear();
@@ -543,19 +558,15 @@ export function HuntingCalendar() {
   const visibleHeaders = hideSilence ? itDays.filter((_, i) => i !== 1 && i !== 4) : itDays;
 
   const isInSeason = (date: Date) => {
-    const defaultStart = '2026-09-01';
-    const defaultEnd = '2027-01-31';
-    const sStart = settings?.seasonStart || defaultStart;
-    const sEnd = settings?.seasonEnd || defaultEnd;
     try {
-      const start = parseISO(sStart);
-      const end = parseISO(sEnd);
+      const start = parseISO(seasonBounds.start);
+      const end = parseISO(seasonBounds.end);
       if (isNaN(start.getTime()) || isNaN(end.getTime())) {
-        return isWithinInterval(date, { start: parseISO(defaultStart), end: parseISO(defaultEnd) });
+        return true;
       }
       return isWithinInterval(date, { start, end });
     } catch (e) {
-      return isWithinInterval(date, { start: parseISO(defaultStart), end: parseISO(defaultEnd) });
+      return true;
     }
   };
 
@@ -574,7 +585,7 @@ export function HuntingCalendar() {
       const userObj = availableUsers.find(u => u.uid === m.assignedToUid);
       const isProfileDay = Boolean(userObj && (userObj.assignedDaysOfWeek || []).includes(dayOfWeek));
       // Quota applies only if the hunter has this day in their profile. Otherwise, quota is 0 (fuori turno).
-      const effectiveQuota = isProfileDay ? (userObj?.seasonalQuota || 0) : 0;
+      const effectiveQuota = isProfileDay ? getUserQuotaForSeason(userObj, selectedSeason, systemActiveSeason) : 0;
       list.push({
         ...m,
         overrideQuota: effectiveQuota,
@@ -599,7 +610,7 @@ export function HuntingCalendar() {
           type: u.role === "quotista" ? "quotista" : "socio",
           isRecurring: true,
           isFuoriTurno: false,
-          overrideQuota: u.seasonalQuota || 0
+          overrideQuota: getUserQuotaForSeason(u, selectedSeason, systemActiveSeason)
         });
       }
     });
@@ -608,9 +619,13 @@ export function HuntingCalendar() {
 
   const getDayTotalQuota = (date: Date) => {
     const dayOfWeek = getDay(date);
-    // Quota is set EXCLUSIVELY by the profile indications of hunters assigned to this day of week
-    const recurringUsers = availableUsers.filter(u => u.isActive && (u.role === 'quotista' || (u.seasonalQuota && u.seasonalQuota > 0)) && (u.assignedDaysOfWeek || []).includes(dayOfWeek));
-    return recurringUsers.reduce((acc, u) => acc + (u.seasonalQuota || 0), 0);
+    // Quota is set EXCLUSIVELY by the profile indications of hunters assigned to this day of week for the selected season
+    const recurringUsers = availableUsers.filter(u => {
+      if (!u.isActive || !(u.assignedDaysOfWeek || []).includes(dayOfWeek)) return false;
+      const q = getUserQuotaForSeason(u, selectedSeason, systemActiveSeason);
+      return u.role === 'quotista' || q > 0;
+    });
+    return recurringUsers.reduce((acc, u) => acc + getUserQuotaForSeason(u, selectedSeason, systemActiveSeason), 0);
   };
 
   const handleRemoveHunter = async (uid: string, name: string, type: string, isRecurring: boolean) => {
@@ -646,7 +661,7 @@ export function HuntingCalendar() {
     // If added on a day outside profile, quota is 0 so the day's quota is never altered
     const quotaToSet = typeof customQuota === 'number'
       ? customQuota
-      : (isProfileDay ? (user.seasonalQuota || 0) : 0);
+      : (isProfileDay ? getUserQuotaForSeason(user, selectedSeason, systemActiveSeason) : 0);
 
     const existingRecord = huntingDays.find(d => d.date === dateStr && d.assignedToUid === user.uid);
     if (existingRecord && existingRecord.excluded) {
@@ -727,69 +742,15 @@ export function HuntingCalendar() {
     setSelectedDay(null);
   };
 
-  const getSeasonLabel = () => {
-    // 1. Try to extract from limits first (this is the most accurate for the current PDF)
-    const years = new Set<number>();
-    huntingLimits.forEach(l => {
-      if (!l.huntingPeriod) return;
-      // Match dd/mm/yyyy or dd/mm/yy (supports 2 to 4 digit years)
-      const dateMatches = l.huntingPeriod.match(/(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})/g);
-      if (dateMatches) {
-        dateMatches.forEach(match => {
-          const parts = match.split(/[\/\-\.]/);
-          let year = parseInt(parts[parts.length - 1]);
-          if (year < 100) year += 2000;
-          years.add(year);
-        });
-      } else {
-        // Fallback: search for stand-alone 4-digit years
-        const standaloneYears = l.huntingPeriod.match(/\b(20\d{2})\b/g);
-        if (standaloneYears) {
-          standaloneYears.forEach(y => years.add(parseInt(y)));
-        }
-      }
-    });
-
-    if (years.size > 0) {
-      const sortedYears = Array.from(years).sort((a, b) => a - b);
-      const maxY = sortedYears[sortedYears.length - 1];
-      // Since a hunting season is typically YYYY/YYYY+1, we find the highest year (maxY) which represents
-      // the end of the latest season, and return `${maxY - 1}/${maxY}` (e.g. 2026/2027 if maxY is 2027).
-      return `${maxY - 1}/${maxY}`;
-    }
-
-    // 2. Try to extract from settings
-    if (settings?.seasonStart && settings?.seasonEnd) {
-      try {
-        const start = parseISO(settings.seasonStart);
-        const end = parseISO(settings.seasonEnd);
-        if (start.getFullYear() !== end.getFullYear()) {
-          return `${format(start, 'yyyy')}/${format(end, 'yyyy')}`;
-        }
-        return format(start, 'yyyy');
-      } catch (e) {}
-    }
-
-    // 3. Default fallback based on current date
-    const currentYear = new Date().getFullYear();
-    const currentMonth = new Date().getMonth(); // 0-indexed (0=Jan, 4=May)
-    // Most hunting seasons start in September (8) or August (7)
-    // If we are before August, we are in the tail of the previous-year/current-year season
-    if (currentMonth >= 7) return `${currentYear}/${currentYear + 1}`;
-    return `${currentYear - 1}/${currentYear}`;
-  };
-
-  const seasonLabel = getSeasonLabel();
-
   const getCountdownTargetDate = (): Date | null => {
-    if (!settings?.seasonStart) return null;
+    if (!seasonBounds.start) return null;
     try {
-      const baseDate = parseISO(settings.seasonStart);
+      const baseDate = parseISO(seasonBounds.start);
       if (baseDate.toString() === 'Invalid Date') return null;
 
-      // 1. Find a huntingTime that covers settings.seasonStart
+      // 1. Find a huntingTime that covers seasonBounds.start
       const matchingTime = huntingTimes.find(t => {
-        return settings.seasonStart >= t.startDate && settings.seasonStart <= t.endDate;
+        return seasonBounds.start >= t.startDate && seasonBounds.start <= t.endDate;
       });
 
       let startTime = '00:00';
@@ -801,11 +762,11 @@ export function HuntingCalendar() {
         startTime = sortedTimes[0].startTime;
       }
 
-      const [year, month, day] = settings.seasonStart.split('-').map(Number);
+      const [year, month, day] = seasonBounds.start.split('-').map(Number);
       const [hours, minutes] = startTime.split(':').map(Number);
       return new Date(year, month - 1, day, hours, minutes, 0);
     } catch (e) {
-      return parseISO(settings.seasonStart);
+      return parseISO(seasonBounds.start);
     }
   };
 
@@ -1253,7 +1214,7 @@ export function HuntingCalendar() {
                     </div>
                     <p className="text-xs font-black uppercase tracking-widest text-amber-800">Fuori dalla Stagione Venatoria</p>
                     <p className="text-[10px] text-slate-500 mt-1 max-w-[220px]">
-                      La stagione venatoria 2026/2027 va dal {settings?.seasonStart ? format(parseISO(settings.seasonStart), 'dd/MM/yyyy') : '01/09/2026'} al {settings?.seasonEnd ? format(parseISO(settings.seasonEnd), 'dd/MM/yyyy') : '31/01/2027'}. Non è consentita la caccia.
+                      La stagione venatoria {seasonLabel} va dal {safeFormatDate(seasonBounds.start, 'dd/MM/yyyy')} al {safeFormatDate(seasonBounds.end, 'dd/MM/yyyy')}. Non è consentita la caccia.
                     </p>
                   </div>
                 ) : !isHuntingDay(selectedDay) ? (
@@ -1294,7 +1255,7 @@ export function HuntingCalendar() {
                           const hunterObj = availableUsers.find(u => u.uid === a.assignedToUid);
                           const dayOfWeek = getDay(selectedDay);
                           const isProfileDay = hunterObj && (hunterObj.assignedDaysOfWeek || []).includes(dayOfWeek);
-                          const hunterQuota = isProfileDay ? (hunterObj?.seasonalQuota || 0) : 0;
+                          const hunterQuota = isProfileDay ? getUserQuotaForSeason(hunterObj, selectedSeason, systemActiveSeason) : 0;
 
                           return (
                             <div key={a.id} className="flex items-center justify-between p-3 bg-slate-50 border border-slate-100 rounded-lg group">
@@ -1429,7 +1390,7 @@ export function HuntingCalendar() {
                       const hunterObj = availableUsers.find(u => u.uid === a.assignedToUid);
                       const dayOfWeek = getDay(selectedDay);
                       const isProfileDay = hunterObj && (hunterObj.assignedDaysOfWeek || []).includes(dayOfWeek);
-                      const hunterQuota = isProfileDay ? (hunterObj?.seasonalQuota || 0) : 0;
+                      const hunterQuota = isProfileDay ? getUserQuotaForSeason(hunterObj, selectedSeason, systemActiveSeason) : 0;
 
                       return (
                        <div key={a.id} className="p-3 bg-off-white rounded-lg border border-slate-100 flex flex-col gap-2 group">
@@ -1581,11 +1542,12 @@ export function HuntingCalendar() {
                                   )}
                                 </div>
                                 <p className="text-[9px] text-slate-400 uppercase font-bold tracking-widest leading-tight">
-                                  {user.role} {isPrivilegedCalendar && (
-                                    isProfileDay && user.seasonalQuota 
-                                      ? `• Quota: €${user.seasonalQuota.toLocaleString()}` 
-                                      : `• Fuori turno (totale quote invariato)`
-                                  )}
+                                  {user.role} {isPrivilegedCalendar && (() => {
+                                    const userSeasonalQuota = getUserQuotaForSeason(user, selectedSeason, systemActiveSeason);
+                                    return isProfileDay && userSeasonalQuota > 0
+                                      ? `• Quota: €${userSeasonalQuota.toLocaleString()}`
+                                      : `• Fuori turno (totale quote invariato)`;
+                                  })()}
                                 </p>
                               </div>
                             </div>

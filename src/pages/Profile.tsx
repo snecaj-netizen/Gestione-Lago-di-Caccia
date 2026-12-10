@@ -4,10 +4,11 @@ import { useSearchParams } from 'react-router-dom';
 import { 
   updateUserProfile, 
   subscribeToTransactions, 
-  subscribeToUsers, 
-  subscribeToSettings 
+  subscribeToUsers
 } from '../services';
-import { Transaction, UserProfile, LakeSettings } from '../types';
+import { Transaction, UserProfile } from '../types';
+import { useSeason } from '../contexts/SeasonContext';
+import { getTransactionSeason, getUserQuotaForSeason } from '../lib/seasons';
 import { User, Mail, Shield, CheckCircle2, AlertCircle, Lock, Wallet, Target, TrendingUp, Eye, EyeOff, Cake, Calendar, ZoomIn, ZoomOut, RotateCcw, Save, Users as UsersIcon } from 'lucide-react';
 import { cn, formatUserName } from '../lib/utils';
 import { safeLocalStorage } from '../lib/safeLocalStorage';
@@ -15,18 +16,17 @@ import { authFetch } from '../lib/authSession';
 
 export function Profile() {
   const { profile, fontScale, setFontScale } = useAuth();
+  const { selectedSeason, systemActiveSeason } = useSeason();
   const [searchParams, setSearchParams] = useSearchParams();
 
   // Users & Transactions
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [users, setUsers] = useState<UserProfile[]>([]);
-  const [settings, setSettings] = useState<LakeSettings | null>(null);
 
   useEffect(() => {
     const unsub1 = subscribeToTransactions(setTransactions);
     const unsub2 = subscribeToUsers(setUsers);
-    const unsub3 = subscribeToSettings(setSettings);
-    return () => { unsub1(); unsub2(); unsub3(); };
+    return () => { unsub1(); unsub2(); };
   }, []);
 
   // For Admin / Socio: can view/edit any hunter's profile and set their quota
@@ -49,7 +49,9 @@ export function Profile() {
   const [username, setUsername] = useState(targetUser?.username || '');
   const [password, setPassword] = useState('');
   const [birthDate, setBirthDate] = useState(targetUser?.birthDate || '');
-  const [seasonalQuota, setSeasonalQuota] = useState<number>(targetUser?.seasonalQuota || 0);
+  const [seasonalQuota, setSeasonalQuota] = useState<number>(() =>
+    getUserQuotaForSeason(targetUser, selectedSeason, systemActiveSeason)
+  );
   const [showPassword, setShowPassword] = useState(false);
   const [status, setStatus] = useState<'idle' | 'saving' | 'success' | 'error'>('idle');
   const [quotaSaving, setQuotaSaving] = useState(false);
@@ -65,7 +67,7 @@ export function Profile() {
     setFontScale(defaultFontSize);
   };
 
-  // Synchronize fields whenever targetUser changes
+  // Synchronize fields whenever targetUser or selectedSeason changes
   useEffect(() => {
     if (targetUser) {
       setDisplayName(targetUser.displayName || '');
@@ -73,35 +75,45 @@ export function Profile() {
       setUsername(targetUser.username || '');
       setPassword('');
       setBirthDate(targetUser.birthDate || '');
-      setSeasonalQuota(targetUser.seasonalQuota || 0);
+      setSeasonalQuota(getUserQuotaForSeason(targetUser, selectedSeason, systemActiveSeason));
     }
-  }, [targetUser]);
+  }, [targetUser, selectedSeason, systemActiveSeason]);
 
-  // Quota & Stats calculation: based EXCLUSIVELY on hunter's profile quota
+  // Quota & Stats calculation: scoped to selectedSeason
   const hunterStats = React.useMemo(() => {
-    if (!targetUser || (targetUser.role !== 'quotista' && !targetUser.seasonalQuota)) return null;
-
-    // Quota comes SOLELY from hunter's profile
-    const targetQuota = targetUser.seasonalQuota || 0;
+    if (!targetUser) return null;
+    const targetQuota = getUserQuotaForSeason(targetUser, selectedSeason, systemActiveSeason);
+    if (targetUser.role !== 'quotista' && !targetQuota) return null;
 
     const paid = transactions
-      .filter(t => t.type === 'entrata' && t.payerUid === targetUser.uid)
+      .filter(t =>
+        t.type === 'entrata' &&
+        t.payerUid === targetUser.uid &&
+        getTransactionSeason(t, systemActiveSeason) === selectedSeason
+      )
       .reduce((acc, t) => acc + t.amount, 0);
 
     const balance = targetQuota - paid;
     const progress = targetQuota > 0 ? (paid / targetQuota) * 100 : 0;
 
     return { targetQuota, paid, balance, progress };
-  }, [targetUser, transactions]);
+  }, [targetUser, transactions, selectedSeason, systemActiveSeason]);
 
   const handleSaveQuotaDirect = async (overrideVal?: number) => {
     if (!isPrivileged || !targetUser) return;
     const quotaVal = typeof overrideVal === 'number' ? overrideVal : (Number(seasonalQuota) || 0);
     setQuotaSaving(true);
     try {
-      await updateUserProfile(targetUser.uid, {
-        seasonalQuota: quotaVal
-      });
+      const updates: Partial<UserProfile> = {
+        seasonalQuotas: {
+          ...(targetUser.seasonalQuotas || {}),
+          [selectedSeason]: quotaVal
+        }
+      };
+      if (selectedSeason === systemActiveSeason) {
+        updates.seasonalQuota = quotaVal;
+      }
+      await updateUserProfile(targetUser.uid, updates);
       setQuotaSaveStatus('success');
       setTimeout(() => setQuotaSaveStatus('idle'), 3000);
     } catch (error) {
@@ -127,7 +139,14 @@ export function Profile() {
       };
 
       if (isPrivileged) {
-        updates.seasonalQuota = Number(seasonalQuota) || 0;
+        const quotaVal = Number(seasonalQuota) || 0;
+        updates.seasonalQuotas = {
+          ...(targetUser.seasonalQuotas || {}),
+          [selectedSeason]: quotaVal
+        };
+        if (selectedSeason === systemActiveSeason) {
+          updates.seasonalQuota = quotaVal;
+        }
       }
 
       await updateUserProfile(targetUser.uid, updates);
@@ -202,12 +221,15 @@ export function Profile() {
               className="bg-white border-2 border-slate-200 rounded-lg px-3 py-2 text-xs font-bold text-slate-800 outline-none focus:border-lake-green shadow-xs cursor-pointer"
             >
               <option value={profile?.uid}>👤 Il Mio Profilo ({profile?.displayName})</option>
-              <optgroup label="Cacciatori Quotisti">
-                {users.filter(u => u.isActive && u.role === 'quotista').map(u => (
-                  <option key={u.uid} value={u.uid}>
-                    {u.displayName} {u.seasonalQuota ? `(Quota: €${u.seasonalQuota.toLocaleString()})` : '(Nessuna quota)'}
-                  </option>
-                ))}
+              <optgroup label={`Cacciatori Quotisti (${selectedSeason})`}>
+                {users.filter(u => u.isActive && u.role === 'quotista').map(u => {
+                  const qVal = getUserQuotaForSeason(u, selectedSeason, systemActiveSeason);
+                  return (
+                    <option key={u.uid} value={u.uid}>
+                      {u.displayName} {qVal ? `(Quota: €${qVal.toLocaleString()})` : '(Nessuna quota)'}
+                    </option>
+                  );
+                })}
               </optgroup>
               <optgroup label="Soci & Amministratori">
                 {users.filter(u => u.isActive && (u.role === 'socio' || u.role === 'admin') && u.uid !== profile?.uid).map(u => (
@@ -273,12 +295,12 @@ export function Profile() {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h3 className="text-xs font-black text-lake-green uppercase tracking-widest flex items-center gap-2 mb-1">
-                  <Wallet size={15} /> Quota Individuale Cacciatore
+                  <Wallet size={15} /> Quota Individuale Cacciatore • {selectedSeason}
                 </h3>
                 <p className="text-[10px] text-slate-500 font-medium">
                   {isPrivileged 
-                    ? "La quota per singolo cacciatore si imposta qui dal profilo. Tutti i calcoli e le quote giornaliere si basano su questa cifra."
-                    : "La tua quota stagionale concordata e gestita nel profilo."}
+                    ? `La quota per la stagione ${selectedSeason} si imposta qui dal profilo. Tutti i calcoli e le quote giornaliere della stagione usano questa cifra.`
+                    : `La tua quota concordata per la stagione ${selectedSeason}.`}
                 </p>
               </div>
 
@@ -306,15 +328,15 @@ export function Profile() {
                 </div>
               ) : (
                 <div className="text-right">
-                  <span className="text-[9px] font-bold text-slate-400 uppercase tracking-widest block">Quota Fissata</span>
-                  <p className="text-xl font-black text-lake-green">€{(targetUser?.seasonalQuota || 0).toLocaleString()}</p>
+                  <span className="text-[9px] font-bold text-slate-400 uppercase tracking-widest block">Quota Fissata ({selectedSeason})</span>
+                  <p className="text-xl font-black text-lake-green">€{getUserQuotaForSeason(targetUser, selectedSeason, systemActiveSeason).toLocaleString()}</p>
                 </div>
               )}
             </div>
 
             {quotaSaveStatus === 'success' && (
               <div className="text-[10px] font-bold text-emerald-700 bg-emerald-100/70 border border-emerald-200 px-3 py-1.5 rounded flex items-center gap-1.5 animate-in fade-in">
-                <CheckCircle2 size={13} /> Quota cacciatore salvata nel profilo con successo!
+                <CheckCircle2 size={13} /> Quota stagione {selectedSeason} salvata nel profilo con successo!
               </div>
             )}
             {quotaSaveStatus === 'error' && (
@@ -329,9 +351,9 @@ export function Profile() {
           <div className="p-4 sm:p-8 bg-gradient-to-r from-lake-green/5 to-transparent border-b border-slate-100">
             <div className="mb-4">
               <h3 className="text-xs font-black text-lake-green uppercase tracking-widest flex items-center gap-2 mb-1">
-                <Wallet size={14} /> Stato Versamenti Quota
+                <Wallet size={14} /> Stato Versamenti Quota • {selectedSeason}
               </h3>
-              <p className="text-[10px] text-slate-400 font-medium italic">Riepilogo della tua posizione contabile per la stagione corrente.</p>
+              <p className="text-[10px] text-slate-400 font-medium italic">Riepilogo della posizione contabile per la stagione {selectedSeason}.</p>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-6">

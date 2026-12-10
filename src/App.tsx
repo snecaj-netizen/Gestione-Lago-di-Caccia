@@ -1,5 +1,6 @@
 import React from 'react';
 import { useAuth, AuthProvider } from './contexts/AuthContext';
+import { SeasonProvider, useSeason } from './contexts/SeasonContext';
 import { 
   BrowserRouter as Router, 
   Routes, 
@@ -33,7 +34,9 @@ import {
   Eye,
   EyeOff,
   BarChart3,
-  ChevronDown
+  ChevronDown,
+  AlertTriangle,
+  RotateCcw
 } from 'lucide-react';
 import { cn } from './lib/utils';
 import { safeLocalStorage } from './lib/safeLocalStorage';
@@ -760,6 +763,15 @@ function Logo() {
 
 function MainLayout() {
   const { profile, logout, fontScale, setFontScale } = useAuth();
+  const {
+    selectedSeason,
+    setSelectedSeason,
+    systemActiveSeason,
+    availableSeasons,
+    canSwitchSeason,
+    isViewingSystemSeason,
+    resetToSystemSeason
+  } = useSeason();
   const [isOpen, setIsOpen] = React.useState(false);
   const [showProfileMenu, setShowProfileMenu] = React.useState(false);
   const [showNotifications, setShowNotifications] = React.useState(false);
@@ -966,7 +978,29 @@ function MainLayout() {
           </div>
 
           <div className="flex-1 lg:hidden" />
-          <div className="hidden lg:block flex-1" />
+          <div className="hidden lg:flex flex-1 items-center">
+            {canSwitchSeason && (
+              <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 shadow-xs whitespace-nowrap shrink-0">
+                <CalendarIcon size={13} className="text-lake-green shrink-0" />
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">Stagione</span>
+                <select
+                  aria-label="Seleziona stagione venatoria"
+                  value={selectedSeason}
+                  onChange={(e) => setSelectedSeason(e.target.value)}
+                  className={cn(
+                    "bg-transparent text-xs font-black outline-none cursor-pointer tabular-nums pr-1",
+                    isViewingSystemSeason ? "text-lake-green" : "text-amber-700"
+                  )}
+                >
+                  {availableSeasons.map(s => (
+                    <option key={s} value={s}>
+                      {s}{s === systemActiveSeason ? ' (Attiva)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
 
           <div className="flex items-center gap-2 sm:gap-4">
             <NotificationCenter isOpen={showNotifications} onToggle={toggleNotifications} />
@@ -1058,6 +1092,48 @@ function MainLayout() {
 
         <main className="p-3 sm:p-4 lg:p-10 pt-24 sm:pt-28 lg:pt-32 min-h-screen w-full overflow-x-hidden">
           <div className="max-w-7xl mx-auto w-full">
+            {canSwitchSeason && (
+              <div className="lg:hidden mb-3 flex items-center justify-between gap-2 bg-white border border-slate-200 rounded-xl px-3 py-2 shadow-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <CalendarIcon size={15} className="text-lake-green shrink-0" />
+                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 whitespace-nowrap">Stagione:</span>
+                </div>
+                <select
+                  aria-label="Seleziona stagione venatoria mobile"
+                  value={selectedSeason}
+                  onChange={(e) => setSelectedSeason(e.target.value)}
+                  className={cn(
+                    "bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 text-xs font-black outline-none tabular-nums",
+                    isViewingSystemSeason ? "text-lake-green" : "text-amber-800 border-amber-300 bg-amber-50"
+                  )}
+                >
+                  {availableSeasons.map(s => (
+                    <option key={s} value={s}>
+                      {s}{s === systemActiveSeason ? ' (Attiva)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {canSwitchSeason && !isViewingSystemSeason && (
+              <div className="mb-4 p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-xs">
+                <div className="flex items-center gap-2.5 text-xs">
+                  <AlertTriangle size={16} className="text-amber-600 shrink-0" />
+                  <span>
+                    Stai consultando la stagione <strong className="tabular-nums">{selectedSeason}</strong> (i Quotisti vedono la stagione attiva <strong className="tabular-nums">{systemActiveSeason}</strong>).
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={resetToSystemSeason}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                >
+                  <RotateCcw size={12} />
+                  <span>Torna a {systemActiveSeason}</span>
+                </button>
+              </div>
+            )}
             <AnimatePresence mode="wait">
               <motion.div
                 key={location.pathname}
@@ -1120,7 +1196,9 @@ export default function App() {
           <Route path="/login" element={<Login />} />
           <Route path="/*" element={
             <PrivateRoute>
-              <MainLayout />
+              <SeasonProvider>
+                <MainLayout />
+              </SeasonProvider>
             </PrivateRoute>
           } />
         </Routes>

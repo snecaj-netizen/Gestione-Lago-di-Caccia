@@ -3,12 +3,11 @@ import {
   subscribeToTransactions, 
   subscribeToHarvests, 
   subscribeToUsers, 
-  subscribeToHuntingLimits,
-  subscribeToSettings,
   subscribeToBudgetItems
 } from '../services';
-import { Transaction, Harvest, UserProfile, HuntingLimit, LakeSettings, BudgetItem } from '../types';
+import { Transaction, Harvest, UserProfile, BudgetItem } from '../types';
 import { useAuth } from '../contexts/AuthContext';
+import { useSeason } from '../contexts/SeasonContext';
 import { BirthdayBanner } from '../components/BirthdayBanner';
 import { Link, useSearchParams } from 'react-router-dom';
 import { CashOverviewView } from '../components/CashOverviewView';
@@ -37,7 +36,7 @@ import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, LabelList } 
 import { format, subDays, isAfter } from 'date-fns';
 import { it } from 'date-fns/locale';
 import { cn, formatUserName } from '../lib/utils';
-import { getSeasonKeyFromDate } from '../lib/seasons';
+import { getBudgetItemsForSeason, getSeasonKeyFromDate, getTransactionSeason, getUserQuotaForSeason } from '../lib/seasons';
 import { isAnatide } from './Harvests';
 
 const safeFormatDate = (dateStr: any, formatStr: string, options?: any) => {
@@ -60,11 +59,10 @@ const safeFormatDate = (dateStr: any, formatStr: string, options?: any) => {
 
 export function Dashboard() {
   const { profile } = useAuth();
+  const { selectedSeason, systemActiveSeason } = useSeason();
   const [txs, setTxs] = useState<Transaction[]>([]);
   const [harvests, setHarvests] = useState<Harvest[]>([]);
   const [users, setUsers] = useState<UserProfile[]>([]);
-  const [limits, setLimits] = useState<HuntingLimit[]>([]);
-  const [settings, setSettings] = useState<LakeSettings | null>(null);
   const [budgetItems, setBudgetItems] = useState<BudgetItem[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -94,66 +92,40 @@ export function Dashboard() {
     const unsub1 = subscribeToTransactions(setTxs);
     const unsub2 = subscribeToHarvests(setHarvests);
     const unsub3 = subscribeToUsers(setUsers);
-    const unsub4 = subscribeToHuntingLimits(setLimits);
-    const unsub5 = subscribeToSettings(setSettings);
-    const unsub6 = subscribeToBudgetItems(setBudgetItems);
+    const unsub4 = subscribeToBudgetItems(setBudgetItems);
     setLoading(false);
     return () => { 
       unsub1(); 
       unsub2(); 
       unsub3(); 
-      unsub4(); 
-      unsub5();
-      unsub6();
+      unsub4();
     };
   }, [isPrivileged]);
 
-  const totalIncome = txs.filter(i => i.type === 'entrata').reduce((acc, i) => acc + i.amount, 0);
-  const totalExpense = txs.filter(i => i.type === 'uscita').reduce((acc, i) => acc + i.amount, 0);
+  const seasonLabel = selectedSeason;
+
+  const seasonTxs = React.useMemo(
+    () => txs.filter(t => getTransactionSeason(t, systemActiveSeason) === selectedSeason),
+    [txs, selectedSeason, systemActiveSeason]
+  );
+
+  const seasonBudgetItems = React.useMemo(
+    () => getBudgetItemsForSeason(budgetItems, selectedSeason),
+    [budgetItems, selectedSeason]
+  );
+
+  const totalIncome = seasonTxs.filter(i => i.type === 'entrata').reduce((acc, i) => acc + i.amount, 0);
+  const totalExpense = seasonTxs.filter(i => i.type === 'uscita').reduce((acc, i) => acc + i.amount, 0);
   const totalBalance = totalIncome - totalExpense;
   const isNegativeBalance = totalBalance < 0;
-
-  const getSeasonLabel = () => {
-    const years = new Set<number>();
-    limits.forEach(l => {
-      if (!l.huntingPeriod) return;
-      const dateMatches = l.huntingPeriod.match(/(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})/g);
-      if (dateMatches) {
-        dateMatches.forEach(match => {
-          const parts = match.split(/[\/\-\.]/);
-          let year = parseInt(parts[parts.length - 1]);
-          if (year < 100) year += 2000;
-          years.add(year);
-        });
-      } else {
-        const standaloneYears = l.huntingPeriod.match(/\b(20\d{2})\b/g);
-        if (standaloneYears) {
-          standaloneYears.forEach(y => years.add(parseInt(y)));
-        }
-      }
-    });
-
-    if (years.size > 0) {
-      const sortedYears = Array.from(years).sort((a, b) => a - b);
-      const maxY = sortedYears[sortedYears.length - 1];
-      return `${maxY - 1}/${maxY}`;
-    }
-    
-    const currentYear = new Date().getFullYear();
-    const currentMonth = new Date().getMonth();
-    if (currentMonth >= 7) return `${currentYear}/${currentYear + 1}`;
-    return `${currentYear - 1}/${currentYear}`;
-  };
-
-  const seasonLabel = getSeasonLabel();
 
   const currentSeasonHarvests = harvests.filter(h => getSeasonKeyFromDate(h.date) === seasonLabel);
   const totalBirds = currentSeasonHarvests.reduce((acc, i) => acc + i.count, 0);
   
   const recentHarvests = currentSeasonHarvests.slice(0, 5);
-  const recentTxs = txs.slice(0, 5);
+  const recentTxs = seasonTxs.slice(0, 5);
 
-  // Top Hunters Logic - Solo Anatidi (stagione corrente, solo record con nome cacciatore)
+  // Top Hunters Logic - Solo Anatidi (stagione selezionata, solo record con nome cacciatore)
   const huntersMap: Record<string, number> = {};
   currentSeasonHarvests.forEach(h => {
     if (h.hunterName && h.hunterName.trim() && isAnatide(h.species)) {
@@ -166,15 +138,18 @@ export function Dashboard() {
     .sort((a, b) => b.count - a.count)
     .slice(0, 3);
 
-  // Quotisti & Quote Calculations
+  // Quotisti & Quote Calculations (per-season)
   const quotistiSummary = React.useMemo(() => {
-    const activeQuotisti = users.filter(u => u.isActive && (u.role === 'quotista' || (u.seasonalQuota && u.seasonalQuota > 0)));
+    const activeQuotisti = users.filter(u => {
+      if (!u.isActive) return false;
+      const q = getUserQuotaForSeason(u, selectedSeason, systemActiveSeason);
+      return u.role === 'quotista' || q > 0;
+    });
 
     return activeQuotisti.map(u => {
-      // Quota is managed exclusively from hunter's profile
-      const targetQuota = u.seasonalQuota || 0;
+      const targetQuota = getUserQuotaForSeason(u, selectedSeason, systemActiveSeason);
 
-      const payments = txs.filter(t => t.type === 'entrata' && t.payerUid === u.uid);
+      const payments = seasonTxs.filter(t => t.type === 'entrata' && t.payerUid === u.uid);
       const paid = payments.reduce((acc, t) => acc + t.amount, 0);
 
       return {
@@ -185,15 +160,15 @@ export function Dashboard() {
         payments
       };
     }).sort((a, b) => b.balance - a.balance);
-  }, [users, txs]);
+  }, [users, seasonTxs, selectedSeason, systemActiveSeason]);
 
   const totalExpectedFromQuotisti = quotistiSummary.reduce((acc, q) => acc + q.targetQuota, 0);
   
-  const budgetIncomeQuotas = budgetItems
+  const budgetIncomeQuotas = seasonBudgetItems
     .filter(b => b.type === 'entrata')
     .reduce((acc, b) => acc + b.amount, 0);
 
-  const budgetExpense = budgetItems
+  const budgetExpense = seasonBudgetItems
     .filter(b => b.type === 'uscita')
     .reduce((acc, b) => acc + b.amount, 0);
 
@@ -206,7 +181,7 @@ export function Dashboard() {
   // Aggregated Expense Categories
   const expenseCategories = React.useMemo(() => {
     const map = new Map<string, { amount: number; transactions: Transaction[] }>();
-    txs.filter(t => t.type === 'uscita').forEach(t => {
+    seasonTxs.filter(t => t.type === 'uscita').forEach(t => {
       const cat = (t.category || 'Altro').trim();
       const existing = map.get(cat) || { amount: 0, transactions: [] };
       existing.amount += t.amount;
@@ -218,7 +193,7 @@ export function Dashboard() {
     return Array.from(map.entries())
       .map(([category, data]) => {
         const percentage = ((data.amount / totalExp) * 100).toFixed(1);
-        const matchingBudget = budgetItems.find(b => b.type === 'uscita' && b.label.trim().toLowerCase() === category.toLowerCase());
+        const matchingBudget = seasonBudgetItems.find(b => b.type === 'uscita' && b.label.trim().toLowerCase() === category.toLowerCase());
         return {
           category,
           amount: data.amount,
@@ -228,14 +203,14 @@ export function Dashboard() {
         };
       })
       .sort((a, b) => b.amount - a.amount);
-  }, [txs, totalExpense, budgetItems]);
+  }, [seasonTxs, totalExpense, seasonBudgetItems]);
 
-  // Calculate Cassa per Socio
+  // Calculate Cassa per Socio for selectedSeason
   const soci = users.filter(u => u.isActive && (u.role === 'socio' || u.role === 'admin'));
   const sociCassa = soci.map(s => {
-    const sIncome = txs.filter(t => (t.type === 'entrata' && t.memberUid === s.uid) || (t.type === 'trasferimento' && t.memberUid === s.uid)).reduce((acc, t) => acc + t.amount, 0);
-    const sExpense = txs.filter(t => (t.type === 'uscita' && t.memberUid === s.uid) || (t.type === 'trasferimento' && t.payerUid === s.uid)).reduce((acc, t) => acc + t.amount, 0);
-    const sContributionsGiven = txs.filter(t => t.type === 'entrata' && t.payerUid === s.uid && (t.category.toLowerCase().includes('contribut') || t.category.toLowerCase().includes('ripian'))).reduce((acc, t) => acc + t.amount, 0);
+    const sIncome = seasonTxs.filter(t => (t.type === 'entrata' && t.memberUid === s.uid) || (t.type === 'trasferimento' && t.memberUid === s.uid)).reduce((acc, t) => acc + t.amount, 0);
+    const sExpense = seasonTxs.filter(t => (t.type === 'uscita' && t.memberUid === s.uid) || (t.type === 'trasferimento' && t.payerUid === s.uid)).reduce((acc, t) => acc + t.amount, 0);
+    const sContributionsGiven = seasonTxs.filter(t => t.type === 'entrata' && t.payerUid === s.uid && (t.category.toLowerCase().includes('contribut') || t.category.toLowerCase().includes('ripian'))).reduce((acc, t) => acc + t.amount, 0);
     return {
       ...s,
       income: sIncome,
@@ -316,8 +291,8 @@ export function Dashboard() {
       {activeView === 'cassa' ? (
         <CashOverviewView
           seasonLabel={seasonLabel}
-          txs={txs}
-          budgetItems={budgetItems}
+          txs={seasonTxs}
+          budgetItems={seasonBudgetItems}
           totalIncome={totalIncome}
           totalExpense={totalExpense}
           totalBalance={totalBalance}
@@ -962,7 +937,7 @@ export function Dashboard() {
                   </div>
                   <div className="bg-white p-3.5 rounded-xl border border-slate-200/80 shadow-sm col-span-2 sm:col-span-1">
                     <span className="text-[9px] font-black uppercase tracking-wider text-slate-400 block mb-1">Movimenti Uscita</span>
-                    <p className="text-xl font-black text-slate-900">{txs.filter(t => t.type === 'uscita').length}</p>
+                    <p className="text-xl font-black text-slate-900">{seasonTxs.filter(t => t.type === 'uscita').length}</p>
                   </div>
                 </div>
               </div>

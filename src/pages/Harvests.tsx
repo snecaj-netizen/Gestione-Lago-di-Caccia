@@ -6,16 +6,15 @@ import {
   deleteHarvest,
   subscribeToHarvests,
   subscribeToUsers,
-  subscribeToHuntingLimits,
   subscribeToHuntingDays,
-  subscribeToSettings,
   getAssignedHuntersForDate
 } from '../services';
-import { Harvest, UserProfile, HuntingLimit, HuntingDay, LakeSettings, canonicalizeSpecies } from '../types';
+import { Harvest, UserProfile, HuntingDay, canonicalizeSpecies } from '../types';
 import { useAuth } from '../contexts/AuthContext';
+import { useSeason } from '../contexts/SeasonContext';
 import { Plus, Target, Trash2, Search, Filter, X, Edit2, User, ChevronDown, ChevronRight, ShieldAlert, Users, Info, Calendar, Maximize, Trophy, BarChart3 } from 'lucide-react';
 import { cn, formatUserName } from '../lib/utils';
-import { getSeasonKeyFromDate, getSeasonStartEnd } from '../lib/seasons';
+import { getDefaultDateForSeason, getLimitsForSeason, getSeasonKeyFromDate, getSeasonStartEnd } from '../lib/seasons';
 import { format, parseISO, addDays, getDay } from 'date-fns';
 import { it } from 'date-fns/locale';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -146,13 +145,22 @@ export function Harvests() {
     }
   };
 
+  const {
+    selectedSeason,
+    setSelectedSeason,
+    systemActiveSeason,
+    availableSeasons,
+    canSwitchSeason,
+    settings,
+    limits: allLimits,
+    seasonLimits
+  } = useSeason();
+
   const [editingItem, setEditingItem] = useState<Harvest | null>(null);
   const [itemToDelete, setItemToDelete] = useState<Harvest | null>(null);
   const [showSpeciesList, setShowSpeciesList] = useState(false);
   const [users, setUsers] = useState<UserProfile[]>([]);
-  const [limits, setLimits] = useState<HuntingLimit[]>([]);
   const [huntingDays, setHuntingDays] = useState<HuntingDay[]>([]);
-  const [settings, setSettings] = useState<LakeSettings | null>(null);
   const [expandedSpecies, setExpandedSpecies] = useState<Record<string, boolean>>({});
   const [expandedDates, setExpandedDates] = useState<Record<string, boolean>>({});
   const [searchQuery, setSearchQuery] = useState('');
@@ -161,7 +169,6 @@ export function Harvests() {
   const [selectedMonth, setSelectedMonth] = useState<string | null>(null);
   const [dailySortMode, setDailySortMode] = useState<'date' | 'top'>('date');
   const [hunterChartView, setHunterChartView] = useState<'tutte' | 'anatidi' | 'altre'>('anatidi');
-  const [selectedSeason, setSelectedSeason] = useState<string>('');
   const [showDailyChartModal, setShowDailyChartModal] = useState(false);
   const [editingSourceIds, setEditingSourceIds] = useState<string[]>([]);
   const [deleteSourceIds, setDeleteSourceIds] = useState<string[]>([]);
@@ -205,20 +212,22 @@ export function Harvests() {
       setUsers(activeHunters);
     });
 
-    const unsubLimits = subscribeToHuntingLimits(setLimits);
     const unsubHuntingDays = subscribeToHuntingDays(setHuntingDays);
-    const unsubSettings = subscribeToSettings(setSettings);
     
     return () => {
       unsubHarvests();
       unsubUsers();
-      unsubLimits();
       unsubHuntingDays();
-      unsubSettings();
     };
   }, []);
 
-  const canViewPastSeasons = profile?.role === 'admin' || profile?.role === 'socio';
+  const canViewPastSeasons = canSwitchSeason;
+
+  useEffect(() => {
+    setSelectedMonth(null);
+    setExpandedDates({});
+    setExpandedSpecies({});
+  }, [selectedSeason]);
 
   useEffect(() => {
     if (highlightId && !loading && items.length > 0) {
@@ -240,7 +249,7 @@ export function Harvests() {
     }
   }, [highlightId, loading, items, canViewPastSeasons]);
 
-  // Available species list dynamically completed with species from tesserino / hunting_limits
+  // Available species list dynamically completed with species from tesserino / hunting_limits for the selected season
   const availableSpecies = React.useMemo(() => {
     const speciesMap = new Map<string, string>(); // lowerKey -> canonicalDisplayName
 
@@ -249,7 +258,7 @@ export function Harvests() {
       speciesMap.set(canon.toLowerCase().trim(), canon);
     });
 
-    limits.forEach(l => {
+    seasonLimits.forEach(l => {
       if (l.species && l.species.trim()) {
         const canon = canonicalizeSpecies(l.species);
         speciesMap.set(canon.toLowerCase().trim(), canon);
@@ -258,7 +267,7 @@ export function Harvests() {
 
     return Array.from(new Set(Array.from(speciesMap.values()).map(s => canonicalizeSpecies(s))))
       .sort((a, b) => a.localeCompare(b, 'it', { sensitivity: 'base' }));
-  }, [limits]);
+  }, [seasonLimits]);
 
   // Calculate assigned hunters for the selected date
   const assignedHuntersForSelectedDate = getAssignedHuntersForDate(formData.date, huntingDays, users, settings);
@@ -271,7 +280,7 @@ export function Harvests() {
     setEditingItem(null);
     setEditingSourceIds([]);
     setFormData({
-      date: format(new Date(), 'yyyy-MM-dd'),
+      date: getDefaultDateForSeason(selectedSeason, settings),
       species: '',
       count: '',
       hunterUid: '',
@@ -489,71 +498,8 @@ export function Harvests() {
     return huntingDates;
   }, [profile, items, huntingDays, users, settings]);
 
-  const currentSeasonLabel = React.useMemo(() => {
-    // 1. Try to extract from limits first
-    const years = new Set<number>();
-    limits.forEach(l => {
-      if (!l.huntingPeriod) return;
-      const dateMatches = l.huntingPeriod.match(/(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})/g);
-      if (dateMatches) {
-        dateMatches.forEach(match => {
-          const parts = match.split(/[\/\-\.]/);
-          let year = parseInt(parts[parts.length - 1]);
-          if (year < 100) year += 2000;
-          years.add(year);
-        });
-      } else {
-        const standaloneYears = l.huntingPeriod.match(/\b(20\d{2})\b/g);
-        if (standaloneYears) {
-          standaloneYears.forEach(y => years.add(parseInt(y)));
-        }
-      }
-    });
-
-    if (years.size > 0) {
-      const sortedYears = Array.from(years).sort((a, b) => a - b);
-      const maxY = sortedYears[sortedYears.length - 1];
-      return `${maxY - 1}/${maxY}`;
-    }
-
-    // 2. Try to extract from settings
-    if (settings?.seasonStart && settings?.seasonEnd) {
-      try {
-        const start = new Date(settings.seasonStart);
-        const end = new Date(settings.seasonEnd);
-        if (!isNaN(start.getTime()) && !isNaN(end.getTime()) && start.getFullYear() !== end.getFullYear()) {
-          return `${start.getFullYear()}/${end.getFullYear()}`;
-        }
-      } catch (e) {}
-    }
-
-    // 3. Fallback based on current date
-    const now = new Date();
-    const currentYear = now.getFullYear();
-    const currentMonth = now.getMonth();
-    if (currentMonth >= 6) {
-      return `${currentYear}/${currentYear + 1}`;
-    }
-    return `${currentYear - 1}/${currentYear}`;
-  }, [limits, settings]);
-
-  const availableSeasons = React.useMemo(() => {
-    if (!canViewPastSeasons) {
-      return [currentSeasonLabel];
-    }
-    const seasonSet = new Set<string>([currentSeasonLabel, '2025/2026', '2024/2025', '2023/2024', '2022/2023']);
-    items.forEach(item => {
-      if (item.date) {
-        seasonSet.add(getSeasonKeyFromDate(item.date));
-      }
-    });
-    return Array.from(seasonSet).sort((a, b) => b.localeCompare(a));
-  }, [canViewPastSeasons, currentSeasonLabel, items]);
-
-  const activeSeason = canViewPastSeasons && selectedSeason && availableSeasons.includes(selectedSeason)
-    ? selectedSeason
-    : currentSeasonLabel;
-
+  const currentSeasonLabel = systemActiveSeason;
+  const activeSeason = selectedSeason;
   const seasonLabel = activeSeason;
 
   const handleSelectSeason = (season: string) => {
@@ -1112,7 +1058,8 @@ export function Harvests() {
     return s1 === s2;
   };
 
-  const currentLimit = limits.find(l => isMatchingSpecies(l.species, formData.species));
+  const formSeasonKey = getSeasonKeyFromDate(formData.date);
+  const currentLimit = getLimitsForSeason(allLimits, formSeasonKey).find(l => isMatchingSpecies(l.species, formData.species));
   
   // Reference hunter for limit calculation:
   // In edit mode: the item's hunter
@@ -1120,8 +1067,6 @@ export function Harvests() {
   const effectiveHunterUid = editingItem 
     ? (formData.hunterUid || editingItem.hunterUid)
     : (assignedHuntersForSelectedDate.length > 0 ? assignedHuntersForSelectedDate[0].uid : (profile?.uid || ''));
-
-  const formSeasonKey = getSeasonKeyFromDate(formData.date);
 
   const dailyCount = items
     .filter(h =>

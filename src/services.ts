@@ -22,7 +22,7 @@ import { SEASON_2025_2026_HARVESTS } from './data/season2025_2026';
 import { SEASON_2024_2025_HARVESTS } from './data/season2024_2025';
 import { SEASON_2023_2024_HARVESTS } from './data/season2023_2024';
 import { SEASON_2022_2023_HARVESTS } from './data/season2022_2023';
-import { getSeasonKeyFromDate } from './lib/seasons';
+import { getSeasonKeyFromDate, getSeasonStartEnd } from './lib/seasons';
 
 const HISTORICAL_HARVEST_SEEDS = [
   {
@@ -876,11 +876,12 @@ export const getAssignedHuntersForDate = (
 ): { uid: string; displayName: string; role: 'admin' | 'socio' | 'quotista' }[] => {
   if (!dateStr) return [];
   
-  // Check season bounds
+  // Check season bounds for the target date's season
   const settingsList = getLocalCollection('settings');
-  const globalSetting = settingsList.find((s: any) => s.id === 'global');
-  const start = lakeSettings?.seasonStart || globalSetting?.seasonStart || '2026-09-01';
-  const end = lakeSettings?.seasonEnd || globalSetting?.seasonEnd || '2027-01-31';
+  const globalSetting = settingsList.find((s: any) => s.id === 'global') as LakeSettings | undefined;
+  const effectiveSettings = lakeSettings || globalSetting;
+  const dateSeason = getSeasonKeyFromDate(dateStr);
+  const { start, end } = getSeasonStartEnd(dateSeason, effectiveSettings);
   if (dateStr < start || dateStr > end) {
     return [];
   }
@@ -1739,7 +1740,7 @@ export const subscribeToHuntingLimits = (callback: (limits: HuntingLimit[]) => v
       source.forEach(l => {
         const canonical = canonicalizeSpecies(l.species);
         const item = { ...l, species: canonical };
-        const key = canonical.toLowerCase();
+        const key = `${canonical.toLowerCase().trim()}__${(l.season || '').trim()}`;
         if (!seenSpecies.has(key)) {
           seenSpecies.set(key, item);
           normalizedLimits.push(item);
@@ -1766,7 +1767,7 @@ export const subscribeToHuntingLimits = (callback: (limits: HuntingLimit[]) => v
       return;
     }
 
-    // Normalize species and deduplicate case-insensitively
+    // Normalize species and deduplicate case-insensitively per season
     const normalizedLimits: HuntingLimit[] = [];
     const seenSpecies = new Map<string, HuntingLimit>();
     limits.forEach(l => {
@@ -1775,7 +1776,7 @@ export const subscribeToHuntingLimits = (callback: (limits: HuntingLimit[]) => v
         updateDoc(doc(db!, 'hunting_limits', l.id), { species: canonical }).catch(e => console.error(e));
       }
       const item = { ...l, species: canonical };
-      const key = canonical.toLowerCase().trim();
+      const key = `${canonical.toLowerCase().trim()}__${(l.season || '').trim()}`;
       if (!seenSpecies.has(key)) {
         seenSpecies.set(key, item);
         normalizedLimits.push(item);
