@@ -82,6 +82,7 @@ export const SPECIES_LIST = [
   'Pavoncella',
   'Porciglione',
   'Stampi',
+  'Tordo',
   'Altro'
 ].sort();
 

@@ -84,7 +84,7 @@ export function SeasonComparison() {
   }, [isPrivileged]);
 
   const allSeasons = useMemo(() => {
-    const seasonSet = new Set<string>(['2022/2023', '2023/2024', '2024/2025', '2025/2026']);
+    const seasonSet = new Set<string>(['2016/2017', '2022/2023', '2023/2024', '2024/2025', '2025/2026']);
     harvests.forEach((h) => {
       if (h.date) {
         const key = getSeasonKeyFromDate(h.date);

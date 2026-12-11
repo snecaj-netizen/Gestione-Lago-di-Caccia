@@ -9,7 +9,7 @@ import { SEASON_2025_2026_HARVESTS } from "./src/data/season2025_2026";
 import { SEASON_2024_2025_HARVESTS } from "./src/data/season2024_2025";
 import { SEASON_2023_2024_HARVESTS } from "./src/data/season2023_2024";
 import { SEASON_2022_2023_HARVESTS } from "./src/data/season2022_2023";
-import { getSeasonKeyFromDate } from "./src/lib/seasons";
+import { SEASON_2016_2017_HARVESTS } from "./src/data/season2016_2017";
 dotenv.config();
 
 // Start of Firebase Server Initialization via REST API
@@ -795,36 +795,53 @@ async function startServer() {
           seasonStart: '2022-09-18',
           seasonEnd: '2023-01-30',
           items: SEASON_2022_2023_HARVESTS
+        },
+        {
+          seasonKey: '2016/2017',
+          idPrefix: 'hist_2016_2017_',
+          markerDocId: 'seed_2016_2017_v2',
+          seasonStart: '2016-09-18',
+          seasonEnd: '2017-01-30',
+          items: SEASON_2016_2017_HARVESTS
         }
       ];
 
       try {
-        let existingHarvests: Record<string, any>[] | null = null;
+        let existingIds: Set<string> | null = null;
         for (const seed of historicalSeeds) {
           const marker = await restGetDoc('settings', seed.markerDocId);
           if (marker) continue;
 
-          if (!existingHarvests) {
-            existingHarvests = await restListCollection('harvests');
+          if (!existingIds) {
+            const existingHarvests = await restListCollection('harvests');
+            existingIds = new Set(existingHarvests.map(h => String(h.id || '')));
           }
-          const hasSeason = existingHarvests.some(
-            h => (h.id && String(h.id).startsWith(seed.idPrefix)) || getSeasonKeyFromDate(h.date) === seed.seasonKey
-          );
-          if (!hasSeason) {
-            console.log(`[Boot] Registrazione archivio abbattimenti stagione ${seed.seasonKey} (${seed.items.length} record)...`);
-            for (let i = 0; i < seed.items.length; i += 20) {
-              const chunk = seed.items.slice(i, i + 20);
+          const missingItems = seed.items.filter(item => !existingIds!.has(item.id));
+          if (missingItems.length > 0) {
+            console.log(`[Boot] Registrazione archivio abbattimenti stagione ${seed.seasonKey} (${missingItems.length}/${seed.items.length} record mancanti)...`);
+            for (let i = 0; i < missingItems.length; i += 5) {
+              const chunk = missingItems.slice(i, i + 5);
               await Promise.all(
-                chunk.map(item =>
-                  restSetDoc('harvests', item.id, {
+                chunk.map(async (item) => {
+                  const payload = {
                     date: item.date,
                     species: item.species,
                     count: item.count,
                     hunterUid: '',
                     hunterName: ''
-                  })
-                )
+                  };
+                  try {
+                    await restSetDoc('harvests', item.id, payload);
+                  } catch {
+                    await new Promise(r => setTimeout(r, 300));
+                    await restSetDoc('harvests', item.id, payload);
+                  }
+                  existingIds!.add(item.id);
+                })
               );
+              if (i + 5 < missingItems.length) {
+                await new Promise(r => setTimeout(r, 80));
+              }
             }
             console.log(`[Boot] Archivio stagione ${seed.seasonKey} salvato con successo su Firestore.`);
           }

@@ -22,6 +22,7 @@ import { SEASON_2025_2026_HARVESTS } from './data/season2025_2026';
 import { SEASON_2024_2025_HARVESTS } from './data/season2024_2025';
 import { SEASON_2023_2024_HARVESTS } from './data/season2023_2024';
 import { SEASON_2022_2023_HARVESTS } from './data/season2022_2023';
+import { SEASON_2016_2017_HARVESTS } from './data/season2016_2017';
 import { getSeasonKeyFromDate, getSeasonStartEnd } from './lib/seasons';
 
 const HISTORICAL_HARVEST_SEEDS = [
@@ -60,6 +61,15 @@ const HISTORICAL_HARVEST_SEEDS = [
     seasonStart: '2022-09-18',
     seasonEnd: '2023-01-30',
     items: SEASON_2022_2023_HARVESTS
+  },
+  {
+    seasonKey: '2016/2017',
+    idPrefix: 'hist_2016_2017_',
+    localFlag: 'lake_seed_2016_2017_v2',
+    markerDocId: 'seed_2016_2017_v2',
+    seasonStart: '2016-09-18',
+    seasonEnd: '2017-01-30',
+    items: SEASON_2016_2017_HARVESTS
   }
 ];
 
@@ -328,13 +338,13 @@ if (typeof window !== 'undefined') {
     if (!Array.isArray(existingHarvests)) existingHarvests = [];
     let harvestsChanged = !safeLocalStorage.getItem('lake_db_harvests');
 
+    const existingIds = new Set(existingHarvests.map(h => h.id));
     for (const seed of HISTORICAL_HARVEST_SEEDS) {
       if (!safeLocalStorage.getItem(seed.localFlag)) {
-        const alreadyHasSeason = existingHarvests.some(
-          h => (h.id && String(h.id).startsWith(seed.idPrefix)) || getSeasonKeyFromDate(h.date) === seed.seasonKey
-        );
-        if (!alreadyHasSeason) {
-          existingHarvests = [...existingHarvests, ...seed.items];
+        const missingItems = seed.items.filter(item => !existingIds.has(item.id));
+        if (missingItems.length > 0) {
+          existingHarvests = [...existingHarvests, ...missingItems];
+          missingItems.forEach(item => existingIds.add(item.id));
           harvestsChanged = true;
         }
         safeLocalStorage.setItem(seed.localFlag, '1');
@@ -1088,31 +1098,41 @@ const ensureHistoricalSeasonsSeededInFirestore = async (existingList: Harvest[])
   if (!db || historicalSeasonsSeedAttempted) return;
   historicalSeasonsSeedAttempted = true;
 
-  for (const seed of HISTORICAL_HARVEST_SEEDS) {
-    const alreadyHasSeason = existingList.some(
-      h => (h.id && h.id.startsWith(seed.idPrefix)) || getSeasonKeyFromDate(h.date) === seed.seasonKey
-    );
-    if (alreadyHasSeason) continue;
+  const existingIds = new Set(existingList.map(h => h.id));
 
+  for (const seed of HISTORICAL_HARVEST_SEEDS) {
     try {
       const markerSnap = await getDoc(doc(db, 'settings', seed.markerDocId));
       if (markerSnap.exists()) continue;
 
-      const batch = writeBatch(db);
-      seed.items.forEach(item => {
-        batch.set(doc(db!, 'harvests', item.id), {
-          date: item.date,
-          species: item.species,
-          count: item.count,
-          hunterUid: '',
-          hunterName: ''
+      const missingItems = seed.items.filter(item => !existingIds.has(item.id));
+      if (missingItems.length > 0) {
+        for (let i = 0; i < missingItems.length; i += 400) {
+          const chunk = missingItems.slice(i, i + 400);
+          const batch = writeBatch(db);
+          chunk.forEach(item => {
+            batch.set(doc(db!, 'harvests', item.id), {
+              date: item.date,
+              species: item.species,
+              count: item.count,
+              hunterUid: '',
+              hunterName: ''
+            });
+          });
+          if (i + 400 >= missingItems.length) {
+            batch.set(doc(db, 'settings', seed.markerDocId), {
+              seasonStart: seed.seasonStart,
+              seasonEnd: seed.seasonEnd
+            });
+          }
+          await batch.commit();
+        }
+      } else {
+        await setDoc(doc(db, 'settings', seed.markerDocId), {
+          seasonStart: seed.seasonStart,
+          seasonEnd: seed.seasonEnd
         });
-      });
-      batch.set(doc(db, 'settings', seed.markerDocId), {
-        seasonStart: seed.seasonStart,
-        seasonEnd: seed.seasonEnd
-      });
-      await batch.commit();
+      }
     } catch (err) {
       console.warn(`Could not auto-seed ${seed.seasonKey} harvests to Firestore:`, err);
     }

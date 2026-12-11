@@ -133,6 +133,9 @@ export const getSeasonStartEnd = (
   if (seasonKey === '2022/2023') {
     return { start: '2022-09-18', end: '2023-01-30' };
   }
+  if (seasonKey === '2016/2017') {
+    return { start: '2016-09-18', end: '2017-01-30' };
+  }
 
   const match = seasonKey.match(/^(\d{4})\/(\d{4})$/);
   const startYear = match ? parseInt(match[1], 10) : new Date().getFullYear();
@@ -291,7 +294,8 @@ export const collectAvailableSeasons = (params: {
     '2025/2026',
     '2024/2025',
     '2023/2024',
-    '2022/2023'
+    '2022/2023',
+    '2016/2017'
   ]);
 
   if (settings?.seasonConfigs) {
